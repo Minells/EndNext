@@ -70,6 +70,14 @@ jobs:
             status=0
             "$endnext" diff "$artifact_env/baseline.json" "$artifact_env/current.json" || status=$?
             test "$status" -eq 1
+
+            review_dir="$artifact_env/review files"
+            mkdir "$review_dir"
+            (
+              cd "$review_dir"
+              "$endnext" dashboard "$artifact_env/current.json" --baseline "$artifact_env/baseline.json" --output "review file.html"
+              test -s "review file.html"
+            )
           done
       - name: Verify minimum supported build and test tools
         if: runner.os == 'Linux'
@@ -244,6 +252,7 @@ jobs:
           tests/test_benchmark.py
           tests/test_check.py
           tests/test_cli_views.py
+          tests/test_dashboard.py
           tests/test_diff.py
           tests/test_planner_validation.py
           tests/test_reports.py
