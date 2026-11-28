@@ -1,0 +1,7 @@
+select = ["GET /user/{user_id}"]
+
+[[cases]]
+name = "upstream-test"
+operation = "GET /user/{user_id}"
+source = "fixture"
+fixture = "response.json"

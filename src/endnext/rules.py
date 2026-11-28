@@ -175,13 +175,14 @@ def _expected_access(fixture: Fixture) -> Assertion:
     )
 
 
+def cache_directive_names(value: str) -> set[str]:
+    return {item.partition("=")[0].strip().lower() for item in parse_http_list(value)}
+
+
 def _cache_directive(fixture: Fixture) -> Assertion:
     rule = "security.cache_directive"
     expected = fixture.expected_cache_directive
-    directives = {
-        item.partition("=")[0].strip().lower()
-        for item in parse_http_list(fixture.cache_control or "")
-    }
+    directives = cache_directive_names(fixture.cache_control or "")
     verdict: Verdict = "PASS" if expected in directives else "WARN"
     reason = (
         "The declared cache directive is present."

@@ -146,6 +146,43 @@ jobs:
           baseline: ${{ steps.comparison-reports.outputs.dir }}/pass.json
           current: ${{ steps.comparison-reports.outputs.dir }}/mixed.json
           artifact-name: endnext-mixed
+      - name: Prepare independent framework corpus comparisons
+        if: runner.os == 'Linux'
+        id: corpus
+        shell: bash
+        run: |
+          corpus_dir=$(mktemp -d "$RUNNER_TEMP/endnext-corpus.XXXXXX")
+          printf 'dir=%s\n' "$corpus_dir" >> "$GITHUB_OUTPUT"
+          cp -R examples/framework_corpus/. "$corpus_dir/"
+          for project in fastapi-upstream litestar-upstream django-ninja; do
+            project_dir="$corpus_dir/$project"
+            endnext suite "$project_dir/openapi.json" "$project_dir/suite.toml" --format json > "$project_dir/baseline.json"
+          done
+          for project in fastapi-upstream litestar-upstream; do
+            project_dir="$corpus_dir/$project"
+            cp "$project_dir/response-regression.json" "$project_dir/response.json"
+            status=0
+            endnext suite "$project_dir/openapi.json" "$project_dir/suite.toml" --format json > "$project_dir/current.json" || status=$?
+            test "$status" -eq 1
+          done
+      - name: Show the FastAPI regression in the job summary
+        if: runner.os == 'Linux'
+        id: fastapi
+        continue-on-error: true
+        uses: ./
+        with:
+          baseline: ${{ steps.corpus.outputs.dir }}/fastapi-upstream/baseline.json
+          current: ${{ steps.corpus.outputs.dir }}/fastapi-upstream/current.json
+          artifact-name: endnext-fastapi-regression
+      - name: Show the Litestar regression in the job summary
+        if: runner.os == 'Linux'
+        id: litestar
+        continue-on-error: true
+        uses: ./
+        with:
+          baseline: ${{ steps.corpus.outputs.dir }}/litestar-upstream/baseline.json
+          current: ${{ steps.corpus.outputs.dir }}/litestar-upstream/current.json
+          artifact-name: endnext-litestar-regression
       - name: Verify Action results and artifact uploads
         if: runner.os == 'Linux'
         shell: bash
@@ -154,6 +191,10 @@ jobs:
           EXISTING: ${{ steps.existing.outcome }}:${{ steps.existing.outputs.exit-code }}
           INCOMPLETE: ${{ steps.incomplete.outcome }}:${{ steps.incomplete.outputs.exit-code }}
           MIXED: ${{ steps.mixed.outcome }}:${{ steps.mixed.outputs.exit-code }}
+          FASTAPI: ${{ steps.fastapi.outcome }}:${{ steps.fastapi.outputs.exit-code }}
+          LITESTAR: ${{ steps.litestar.outcome }}:${{ steps.litestar.outputs.exit-code }}
+          FASTAPI_ARTIFACT: ${{ steps.fastapi.outputs.artifact-id }}
+          LITESTAR_ARTIFACT: ${{ steps.litestar.outputs.artifact-id }}
           MIXED_ARTIFACT: ${{ steps.mixed.outputs.artifact-id }}
           REGRESSION_ARTIFACT: ${{ steps.regression.outputs.artifact-id }}
           EXISTING_ARTIFACT: ${{ steps.existing.outputs.artifact-id }}
@@ -167,6 +208,10 @@ jobs:
           test -n "$INCOMPLETE_ARTIFACT"
           test "$MIXED" = failure:1
           test -n "$MIXED_ARTIFACT"
+          test "$FASTAPI" = failure:1
+          test "$LITESTAR" = failure:1
+          test -n "$FASTAPI_ARTIFACT"
+          test -n "$LITESTAR_ARTIFACT"
 
   verify_windows_offline:
     name: Verify offline on Windows
@@ -203,6 +248,8 @@ jobs:
           tests/test_planner_validation.py
           tests/test_reports.py
           tests/test_suite.py
+          tests/test_framework_corpus.py
+          tests/test_httpx_adapter.py
           tests/test_resilience.py
           tests/test_resilience_generation.py::test_seeded_cli_replays_byte_identical_scenarios_offline
 

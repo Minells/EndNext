@@ -1,6 +1,86 @@
-# Verifiche M6 di EndNext
+# Verifiche delle candidate di EndNext
 
-Le verifiche iniziali sono state eseguite sulla candidata `0.1.0rc1`. L’integrazione in `main` mantiene la versione di sviluppo `0.1.0.dev0`.
+## Candidata 0.1.0rc2
+
+RC2 verifica il percorso risposta acquisita da un test, suite, baseline e regressione nella CI. Il corpus versionato include i contratti prodotti dai framework e le fixture sintetiche. Per usarlo offline serve solo EndNext. Per rigenerarlo occorrono i framework indicati sotto.
+
+| Progetto | Prima verifica | Copertura e regressione intenzionale |
+| --- | --- | --- |
+| FastAPI 0.165.0 | 0,162 s | GET con risposta tipizzata e HTTP 422 documentato, DELETE con HTTP 204. La variante cambia il tipo di `/quantity`. |
+| Litestar 2.25.0 | 0,694 s | Lettura utente con schema riusato e operazione di salute. La variante cambia il tipo di `/user_id`. |
+| Django Ninja 1.8.0 | 0,144 s | Somma con parametri query e schema di risposta dichiarato. |
+
+I tempi su macOS arm64 e Python 3.12.13 partono prima dell'import del framework e terminano al primo verdetto in memoria. L'installazione delle dipendenze è esclusa. I test usano client in-process e contratti generati dalle applicazioni di esempio.
+
+### Rigenera le osservazioni
+
+```sh
+python -m pip install 'fastapi==0.165.0' 'litestar==2.25.0' 'django-ninja==1.8.0'
+corpus_dir=$(mktemp -d)
+python examples/capture_framework_corpus.py "$corpus_dir" fastapi litestar django-ninja
+```
+
+La cattura richiede metodo e path template della specifica. Il convertitore di Litestar compare nella route Python e viene omesso nel template esportato. Il test di Django Ninja restituisce un oggetto Django, quindi l'esempio passa a HTTPX solo status, Content-Type e contenuto. L'esempio FastAPI produce un avviso di deprecazione del test client Starlette con HTTPX, pur completando la prova.
+
+### Verifica due test esistenti nei progetti upstream
+
+| Sorgente | Prima verifica | Regressione introdotta nella fixture |
+| --- | --- | --- |
+| [FastAPI, `test_read_items`](https://github.com/fastapi/fastapi/blob/05e6df7e906c3decba377c37548019973f40bf15/tests/test_tutorial/test_response_model/test_tutorial001_tutorial001_01.py) | 0,229 s | `GET /items/`, tipo del campo `/0/price` |
+| [Litestar, `test_path_parameters_1`](https://github.com/litestar-org/litestar/blob/ac33702eea7aa3c99d62711bce2d55bdada6b944/tests/examples/test_parameters/test_path_parameters.py) | 0,205 s | `GET /user/{user_id}`, tipo del campo `/id` |
+
+Lo script intercetta la risposta restituita al test esistente e lascia passare
+le asserzioni upstream. Esporta il contratto, salva la fixture, esegue la suite
+per la baseline e ripete la verifica con una copia modificata. Il tempo parte
+prima dell'import del test e termina al primo verdetto EndNext. FastAPI
+richiede `inline-snapshot` per importare il modulo di test. Il nome del template
+Litestar proviene dal contratto esportato.
+
+```sh
+python -m pip install 'fastapi==0.165.0' 'litestar==2.25.0' 'inline-snapshot==0.37.0' pytest
+upstream_dir=$(mktemp -d)
+git clone --depth 1 --branch 0.165.0 https://github.com/fastapi/fastapi.git "$upstream_dir/fastapi"
+git clone --depth 1 --branch v2.25.0 https://github.com/litestar-org/litestar.git "$upstream_dir/litestar"
+test "$(git -C "$upstream_dir/fastapi" rev-parse HEAD)" = 05e6df7e906c3decba377c37548019973f40bf15
+test "$(git -C "$upstream_dir/litestar" rev-parse HEAD)" = ac33702eea7aa3c99d62711bce2d55bdada6b944
+python examples/verify_upstream_tests.py fastapi "$upstream_dir/fastapi" "$upstream_dir/fastapi-proof"
+python examples/verify_upstream_tests.py litestar "$upstream_dir/litestar" "$upstream_dir/litestar-proof"
+```
+
+Ogni directory di prova contiene baseline, report corrente, diff e riepilogo.
+La CI usa le fixture versionate dei due test upstream e pubblica i risultati
+della Action in una pull request EndNext. La prova tecnica è stata svolta con
+applicazioni e test open source. L'adozione da parte di team che usano EndNext
+è tracciata nell'[issue #29](https://github.com/Minells/EndNext/issues/29).
+
+### Riproduci l'evidenza da una directory vuota
+
+Imposta `checkout` al percorso assoluto del repository e `artifact` al percorso assoluto della wheel o della sdist. Esegui una volta per ogni artefatto.
+
+```sh
+quickstart_dir=$(mktemp -d)
+cd "$quickstart_dir"
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install "$artifact"
+endnext --version
+cp -R "$checkout/examples/framework_corpus/." .
+endnext suite fastapi-upstream/openapi.json fastapi-upstream/suite.toml --format json > baseline.json
+cp fastapi-upstream/response-regression.json fastapi-upstream/response.json
+exit_code=0
+endnext suite fastapi-upstream/openapi.json fastapi-upstream/suite.toml --format json > current.json || exit_code=$?
+test "$exit_code" -eq 1
+endnext report current.json
+exit_code=0
+endnext diff baseline.json current.json --summary-file summary.md || exit_code=$?
+test "$exit_code" -eq 1
+```
+
+Per ripetere la prova con Litestar, usa la sottodirectory `litestar-upstream`. Nel workflow [Main CI](../.github/workflows/main-ci.yml) la Action mostra entrambe le regressioni nel riepilogo del job Ubuntu e conserva gli artefatti JSON.
+
+## Verifiche storiche M6
+
+Le verifiche iniziali sono state eseguite sulla candidata `0.1.0rc1`. All’epoca l’integrazione in `main` ha mantenuto la versione di sviluppo `0.1.0.dev0`.
 
 ## Prove esterne
 

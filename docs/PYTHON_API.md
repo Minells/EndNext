@@ -48,3 +48,42 @@ For externally supplied contracts use `IsolatedFixtureChecker(contract).check(fi
 Each call reads the files afresh in a child process and returns a v2 report.
 A 30-second deadline raises `ExecutionError`. The checker can be reused after a
 timeout. Use `FixtureChecker` for sequential checks of a trusted, cached contract.
+
+## Capture an existing HTTPX response
+
+Use a response the test client has already read. A normal HTTPX `client.get`
+loads the response automatically. For a streaming request, the test must read
+the response before passing it to the adapter.
+
+```python
+from endnext.api_v1 import FixtureChecker
+from endnext.httpx_adapter import capture_response
+
+checker = FixtureChecker("contract.json")
+response = client.get("/items/7")
+observation = capture_response(
+    response,
+    case="item-detail",
+    method="GET",
+    path_template="/items/{id}",
+    path_parameters={"id": "7"},
+    expected_status=200,
+)
+result = observation.check(checker)
+assert result.exit_code == 0, result.assertion
+
+# Save only when this is synthetic test data you intend to retain.
+observation.save_fixture("item-detail.json")
+```
+
+Use `identity` with `expected_access` for a declared access outcome. For a
+sensitive response, `expected_cache_directive` checks the named directive.
+An observation retains the normalized media type and the presence of the
+requested cache directive. Request URLs, request headers, cookies and other
+response headers are excluded. The JSON response body can still contain
+application data. Keep saved fixture bodies synthetic and review them before
+sharing. Evidence reports omit the body.
+
+`save_fixture` atomically writes the fixture to the requested path. Add the
+path to a TOML suite to compare it with a baseline in CI. Keep the plan case
+name stable when capturing a new response for the same test.

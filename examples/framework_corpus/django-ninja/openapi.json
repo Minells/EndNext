@@ -1,0 +1,66 @@
+{
+  "components": {
+    "schemas": {
+      "Total": {
+        "properties": {
+          "result": {
+            "title": "Result",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "Total",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "",
+    "title": "Django Ninja addition",
+    "version": "1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/add": {
+      "get": {
+        "operationId": "__main___add",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "left",
+            "required": true,
+            "schema": {
+              "title": "Left",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "right",
+            "required": true,
+            "schema": {
+              "title": "Right",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Total"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Add"
+      }
+    }
+  },
+  "servers": []
+}

@@ -1,0 +1,1 @@
+{"case":"removed-item","method":"DELETE","path_template":"/items/{item_id}","path_parameters":{"item_id":"7"},"status":204,"media_type":null,"body_state":"absent","expected_status":204}

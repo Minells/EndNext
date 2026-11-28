@@ -1,0 +1,1 @@
+{"case":"add","method":"GET","path_template":"/api/add","path_parameters":{},"status":200,"media_type":"application/json","body_state":"complete","expected_status":200,"body":{"result":9}}

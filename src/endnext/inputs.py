@@ -125,6 +125,10 @@ class Fixture:
     @classmethod
     def load(cls, path: Path) -> "Fixture":
         obj = decode_json(read_file(path, "fixture"), "fixture")
+        return cls.from_document(obj, filename=path.name)
+
+    @classmethod
+    def from_document(cls, obj: JsonObject, *, filename: str) -> "Fixture":
         for _ in walk(obj, "fixture"):
             pass
 
@@ -137,17 +141,19 @@ class Fixture:
 
         if not isinstance(case, str) or not CASE_NAME.fullmatch(case):
             raise InputError(
-                "The fixture requires a case identifier using letters, digits, _, . or -."
+                "Set fixture case to a case identifier using letters, digits, _, . or -."
             )
         if not isinstance(method, str) or method.lower() not in METHODS:
             raise InputError("The fixture requires a supported HTTP method.")
         if not isinstance(template, str) or not template.startswith("/"):
-            raise InputError("The fixture requires an OpenAPI path template.")
+            raise InputError(
+                "The fixture requires an OpenAPI path template. Set path_template to the exact template in the contract."
+            )
         if not isinstance(parameters, dict) or set(parameters) != set(
             PATH_PARAMETER.findall(template)
         ):
             raise InputError(
-                "The fixture path parameters must match its path template."
+                "The fixture path parameters must match path_template. Set path_parameters to provide each placeholder."
             )
         if any(
             isinstance(value, (bool, dict, list)) or value is None or value == ""
@@ -231,7 +237,7 @@ class Fixture:
             {key: str(value) for key, value in parameters.items()},
             status,
             obj.get("body"),
-            path.name,
+            filename,
             media_type.lower() if isinstance(media_type, str) else None,
             cast(BodyState, body_state),
             cast(int | None, expectation),

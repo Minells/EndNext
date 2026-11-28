@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.1.0rc2
 
 ### Added
+
+- Verify an existing HTTPX response in memory or save it explicitly for an offline suite. Added a reproducible FastAPI, Litestar, and Django Ninja corpus.
 
 - Show suite operation coverage and independent regression and incomplete verification signals in comparisons and GitHub job summaries.
 

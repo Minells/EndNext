@@ -1,0 +1,1 @@
+{"case":"upstream-test","method":"GET","path_template":"/items/","path_parameters":{},"status":200,"media_type":"application/json","body_state":"complete","expected_status":200,"body":[{"name":"Portal Gun","description":null,"price":"changed","tax":null,"tags":[]},{"name":"Plumbus","description":null,"price":32.0,"tax":null,"tags":[]}]}

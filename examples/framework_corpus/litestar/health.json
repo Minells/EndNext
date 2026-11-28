@@ -1,0 +1,1 @@
+{"case":"health","method":"GET","path_template":"/health","path_parameters":{},"status":200,"media_type":"application/json","body_state":"complete","expected_status":200,"body":{"state":"ready"}}

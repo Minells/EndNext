@@ -89,6 +89,10 @@ class FixtureChecker:
     def check(self, fixture: str | Path) -> CheckResult:
         with _safe_errors():
             loaded = Fixture.load(Path(fixture))
+        return self._check_observation(loaded)
+
+    def _check_observation(self, loaded: Fixture) -> CheckResult:
+        with _safe_errors():
             operation, assertions = verify(self._contract, loaded, imported=True)
         return CheckResult(
             operation,

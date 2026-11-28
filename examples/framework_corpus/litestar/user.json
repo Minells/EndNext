@@ -1,0 +1,1 @@
+{"case":"user","method":"GET","path_template":"/user/{user_id}","path_parameters":{"user_id":"7"},"status":200,"media_type":"application/json","body_state":"complete","expected_status":200,"body":{"user_id":7}}

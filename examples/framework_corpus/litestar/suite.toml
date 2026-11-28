@@ -1,0 +1,13 @@
+select = ["GET /health", "GET /user/{user_id}"]
+
+[[cases]]
+name = "user"
+operation = "GET /user/{user_id}"
+source = "fixture"
+fixture = "user.json"
+
+[[cases]]
+name = "health"
+operation = "GET /health"
+source = "fixture"
+fixture = "health.json"
