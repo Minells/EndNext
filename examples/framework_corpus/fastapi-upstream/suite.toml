@@ -1,0 +1,7 @@
+select = ["GET /items/"]
+
+[[cases]]
+name = "upstream-test"
+operation = "GET /items/"
+source = "fixture"
+fixture = "response.json"

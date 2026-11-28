@@ -100,7 +100,9 @@ def scan(
                 not in bearer_grants
             ):
                 raise InputError(
-                    "A planned bearer profile lacks a matching --allow-bearer grant."
+                    f"Bearer profile {profile} lacks a matching --allow-bearer grant. "
+                    f"Use --allow-bearer {profile} ENV ORIGIN with its configured "
+                    "environment variable name and exact target origin."
                 )
     if proxy_run_id is not None and plan.requests_planned != 1:
         raise InputError(

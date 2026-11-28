@@ -30,11 +30,11 @@ HTTP_CASE = f'name = "case"\noperation = "{OPERATION}"\nsource = "http"\n'
         ("select = []\n[[cases]]\n", "requires a valid name"),
         (
             'select = []\n[[cases]]\nname = "test"\nsource = "manual"',
-            "source must be fixture or http",
+            "source in case test to fixture or http",
         ),
         (
             "select = []\n[[cases]]\n" + HTTP_CASE + "expected_status = true",
-            "expected_status must be an integer",
+            "expected_status in case case to an integer",
         ),
         (
             "select = []\n[[cases]]\n" + HTTP_CASE + 'fixture = "local.json"',

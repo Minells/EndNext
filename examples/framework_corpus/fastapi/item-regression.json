@@ -1,0 +1,1 @@
+{"case":"item","method":"GET","path_template":"/items/{item_id}","path_parameters":{"item_id":"7"},"status":200,"media_type":"application/json","body_state":"complete","expected_status":200,"body":{"quantity":"7"}}

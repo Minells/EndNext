@@ -1,0 +1,7 @@
+select = ["GET /api/add"]
+
+[[cases]]
+name = "add"
+operation = "GET /api/add"
+source = "fixture"
+fixture = "add.json"

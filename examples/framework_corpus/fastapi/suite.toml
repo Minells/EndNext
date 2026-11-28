@@ -1,0 +1,19 @@
+select = ["DELETE /items/{item_id}", "GET /items/{item_id}"]
+
+[[cases]]
+name = "item"
+operation = "GET /items/{item_id}"
+source = "fixture"
+fixture = "item.json"
+
+[[cases]]
+name = "invalid-item"
+operation = "GET /items/{item_id}"
+source = "fixture"
+fixture = "invalid-item.json"
+
+[[cases]]
+name = "removed-item"
+operation = "DELETE /items/{item_id}"
+source = "fixture"
+fixture = "removed-item.json"

@@ -78,11 +78,12 @@ class PlanConfig:
         if len({case.name for case in parsed}) != len(parsed):
             raise InputError("The plan uses a case name more than once.")
         profiles = _parse_profiles(data.get("auth_profiles", {}))
-        if any(
-            case.auth_profile is not None and case.auth_profile not in profiles
-            for case in parsed
-        ):
-            raise InputError("An HTTP case references an undefined auth profile.")
+        for case in parsed:
+            if case.auth_profile is not None and case.auth_profile not in profiles:
+                raise InputError(
+                    f"Case {case.name} references undefined auth profile {case.auth_profile}. "
+                    f"Define [auth_profiles.{case.auth_profile}] with bearer_env set to an environment variable name."
+                )
         return cls(selected, parsed, budget, data.get("target"), profiles)
 
 
@@ -100,7 +101,8 @@ def _parse_profiles(raw: object) -> dict[str, str]:
             or not _ENV_NAME.fullmatch(env)
         ):
             raise InputError(
-                "Each auth profile requires only a bearer_env variable name."
+                f"Set auth_profiles.{name}.bearer_env to an environment variable name. "
+                "Use only the bearer_env field in this profile."
             )
         profiles[name] = env
     return profiles
@@ -128,9 +130,11 @@ def _parse_case(raw: object, directory: Path) -> Case:
     if not isinstance(name, str) or not CASE_NAME.fullmatch(name):
         raise InputError("Each plan case requires a valid name.")
     if source not in ("fixture", "http"):
-        raise InputError("Plan case source must be fixture or http.")
+        raise InputError(f"Set source in case {name} to fixture or http.")
     if status is not None and (type(status) is not int or not 100 <= status <= 599):
-        raise InputError("Plan expected_status must be an integer from 100 to 599.")
+        raise InputError(
+            f"Set expected_status in case {name} to an integer from 100 to 599."
+        )
     if profile is not None or access is not None:
         if (
             source != "http"

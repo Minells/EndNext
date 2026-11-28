@@ -38,7 +38,8 @@ When an API response breaks its contract, you need to know which operation and f
 
 ```text
 OpenAPI 3.1 contract + saved response         → check → JSON evidence
-OpenAPI 3.1 contract + TOML suite              → plan  → cases and request budget
+OpenAPI 3.1 contract + TOML suite             → suite → JSON evidence
+OpenAPI 3.1 contract + TOML plan              → plan  → cases and request budget
 OpenAPI 3.1 contract + authorized local suite → scan  → JSON evidence
 TOML dependency scenario → resilience → simulated HTTP evidence
 
@@ -290,6 +291,14 @@ The fixture check deliberately exits with code `1` and writes valid JSON evidenc
 Set fixture `body_state` to `absent`, `truncated`, or `invalid` and omit `body` when the response lacks a complete JSON value. For HEAD or HTTP 204, 205, and 304, omit the body. A captured body fails the body assertion and a truncated capture leaves it inconclusive. EndNext validates documented `application/json` and media types ending in `+json`. Set `identity` to `"anonymous"` or `"authenticated"` when declaring `expected_access`. HTTP 2xx establishes access, and HTTP 403 establishes denial. HTTP 401 also establishes denial for an anonymous observation. Set `sensitive: true` when declaring `expected_cache_directive` to check the named directive in `headers.Cache-Control`.
 
 </details>
+
+## Use a response from an existing test
+
+Pass a response already read by an HTTPX test to `endnext.httpx_adapter`.
+Supply the exact operation template and your test expectations. Verify it in
+memory or explicitly save a local fixture for the suite. See the
+[Python integration example](docs/PYTHON_API.md#capture-an-existing-httpx-response)
+and the [offline framework corpus](docs/RELEASE_CANDIDATE.md#candidata-010rc2).
 
 ## Run a suite of saved responses
 
