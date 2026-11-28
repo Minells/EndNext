@@ -45,6 +45,7 @@ TOML dependency scenario → resilience → simulated HTTP evidence
 
 Saved evidence              → report → terminal or Markdown
 Baseline + current evidence → diff   → regression summary
+Saved evidence + optional baseline → dashboard → standalone HTML
 ```
 
 ## Quick start
@@ -99,6 +100,7 @@ Contracts can be local JSON or JSON-compatible YAML files up to 1 MiB, with refe
 | `correlate` | Joins scan findings with a completed resilience assessment from the same measured request. |
 | `report` | Renders saved v1 and v2 JSON evidence as terminal output or Markdown while preserving verdicts, provenance, and counts. |
 | `diff` | Compares two evidence files and identifies new failures, resolved failures, and checks that could not be verified. |
+| `dashboard` | Generates a standalone HTML review of saved evidence with an optional baseline. |
 
 Use `--format json` with `inspect`, `check`, `plan`, `scan`, `resilience`, `resilience-check`, `correlate`, or `diff` to get structured output on stdout.
 
@@ -291,6 +293,29 @@ The fixture check deliberately exits with code `1` and writes valid JSON evidenc
 Set fixture `body_state` to `absent`, `truncated`, or `invalid` and omit `body` when the response lacks a complete JSON value. For HEAD or HTTP 204, 205, and 304, omit the body. A captured body fails the body assertion and a truncated capture leaves it inconclusive. EndNext validates documented `application/json` and media types ending in `+json`. Set `identity` to `"anonymous"` or `"authenticated"` when declaring `expected_access`. HTTP 2xx establishes access, and HTTP 403 establishes denial. HTTP 401 also establishes denial for an anonymous observation. Set `sensitive: true` when declaring `expected_cache_directive` to check the named directive in `headers.Cache-Control`.
 
 </details>
+
+## Review saved evidence in a browser
+
+From the directory containing your saved reports, generate the review and open
+the HTML file in your browser. The file works offline and can be downloaded
+from CI like any other artifact.
+
+```bash
+endnext dashboard current.json --output "current review.html"
+endnext dashboard current.json --baseline baseline.json --output "comparison review.html"
+```
+
+Search the assertion register by operation, case, rule, or field. Open an
+operation to see its expectation, observed evidence, and source. In a
+comparison, open a change to see the baseline and current verdicts, including
+checks missing from either report. The browser uses your light or dark theme.
+With JavaScript disabled, follow the links to read the results and details.
+
+The command reads saved v1 and v2 evidence reports. Pass `--exceptions policy.toml`
+with `--baseline` to apply the same exception policy as `diff`. Choose a new
+output path in an existing directory. Exit `0` means the HTML was generated
+even when findings are present. Exit `2` indicates an input or write error.
+Use `diff` for the CI gate.
 
 ## Use a response from an existing test
 

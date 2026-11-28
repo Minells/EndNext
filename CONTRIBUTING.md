@@ -79,4 +79,21 @@ GitHub deletes the source branch after the pull request merges. Update your
 local `main` and remove your work branch once you have confirmed that its
 changes are included.
 
+## Dashboard browser tests
+
+The browser test invokes the installed CLI from a temporary directory and
+opens the generated reports offline in Chromium and WebKit. Install the
+browser tooling in a temporary directory.
+
+```bash
+browser_tools=$(mktemp -d)
+npm install --prefix "$browser_tools" playwright @axe-core/playwright
+"$browser_tools/node_modules/.bin/playwright" install chromium webkit
+NODE_PATH="$browser_tools/node_modules" ENDNEXT_BIN="$PWD/.venv/bin/endnext" \
+  node tests/browser/dashboard.cjs
+```
+
+Set `ENDNEXT_REVIEW_OUTPUT` to an existing directory to save the example HTML
+files and screenshots. Use an empty directory so the CLI can create new files.
+
 [issues]: https://github.com/Minells/EndNext/issues
