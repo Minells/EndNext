@@ -16,6 +16,8 @@ from .baseline import compare, render_diff, render_summary
 from .branding import help_heading
 from .contract import Contract
 from .correlation import correlate, render_correlation
+from .dashboard import load_dashboard, publish_dashboard
+from .dashboard_html import render_dashboard
 from .evidence import Assertion, Inventory, Operation, counts
 from .exceptions import load_exceptions
 from .inputs import InputError
@@ -157,6 +159,26 @@ def main(argv: list[str] | None = None) -> int:
     report_command.add_argument(
         "--format", choices=("text", "markdown"), default="text"
     )
+    dashboard = commands.add_parser(
+        "dashboard",
+        help="Generate a standalone HTML review of saved evidence.",
+        description=(
+            "Generate a standalone HTML review of saved EndNext evidence. "
+            "Exit 0 means HTML was generated, even when findings are present. "
+            "Exit 2 means an input or write error."
+        ),
+    )
+    dashboard.add_argument("current", type=Path, help="Saved current evidence JSON")
+    dashboard.add_argument("--baseline", type=Path, help="Saved baseline evidence JSON")
+    dashboard.add_argument(
+        "--exceptions", type=Path, help="Local TOML finding exceptions"
+    )
+    dashboard.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        help="New HTML file (existing paths are refused)",
+    )
     diff_command = commands.add_parser(
         "diff", help="Compare a saved baseline with the current evidence."
     )
@@ -213,6 +235,10 @@ def main(argv: list[str] | None = None) -> int:
                     summary.write(render_summary(delta) + "\n")
             print(render_diff(delta, output_format=args.format))
             return delta.exit_code
+        if args.command == "dashboard":
+            model = load_dashboard(args.current, args.baseline, args.exceptions)
+            publish_dashboard(args.output, render_dashboard(model))
+            return 0
         if args.command == "report":
             print(
                 render(

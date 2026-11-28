@@ -35,6 +35,9 @@ endnext = "endnext.entry:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"endnext._dashboard_assets" = ["*.css", "*.svg", "*.js"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

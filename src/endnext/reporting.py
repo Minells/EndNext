@@ -29,8 +29,19 @@ class SavedReport:
     coverage: Coverage | None = None
 
     @classmethod
-    def load(cls, path: Path) -> "SavedReport":
-        return cls.from_document(decode_json(read_file(path, "report"), "report"))
+    def load(cls, path: Path, *, identify_artifact: bool = False) -> "SavedReport":
+        document = decode_json(read_file(path, "report"), "report")
+        if identify_artifact:
+            kind = document.get("kind")
+            if kind == "baseline_diff":
+                raise InputError(
+                    "This is a diff artifact. Supply a saved evidence report."
+                )
+            if kind == "scan_resilience_correlation":
+                raise InputError(
+                    "This is a correlation artifact. Supply a saved evidence report."
+                )
+        return cls.from_document(document)
 
     @classmethod
     def from_document(cls, obj: JsonObject) -> "SavedReport":
@@ -82,12 +93,14 @@ def _assertion(obj: JsonObject) -> Assertion:
     if verdict not in VERDICTS:
         raise InputError("The report contains an unknown verdict.")
     field = obj.get("field")
+    observed_type = obj.get("observed_type")
     return Assertion(
         _text(obj.get("rule")),
         verdict,
         _text(obj.get("expectation")),
         _text(obj.get("reason")),
         _text(field) if field is not None else None,
+        observed_type if isinstance(observed_type, str) else None,
     )
 
 
