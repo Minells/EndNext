@@ -725,9 +725,13 @@ class Workspace:
             ):
                 if not isinstance(resilience_result, dict):
                     raise InputError("The scenario could not be saved.")
-                object_value(project["scenarios"])[str(resilience_result["name"])] = (
-                    resilience_result
-                )
+                scenarios = object_value(project["scenarios"])
+                name = str(resilience_result["name"])
+                if data.get("create") is True and name in scenarios:
+                    raise InputError(
+                        "That scenario name already exists. Choose a different name."
+                    )
+                scenarios[name] = resilience_result
                 self._save(project, contract)
             return resilience_result
         if path == "/api/exception":

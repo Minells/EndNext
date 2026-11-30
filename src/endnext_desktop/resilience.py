@@ -121,7 +121,12 @@ def inspect_scenario(path: Path) -> JsonObject:
     )
     if template:
         # Validate every alternative using the same parser as seeded generation.
-        materialize_scenario(path, 0)
+        try:
+            materialize_scenario(path, 0)
+        except InputError as error:
+            # The preview has no seed yet. A different concrete selection can fit the limit.
+            if str(error) != "The scenario exceeds 60000 ms of simulated latency.":
+                raise
     else:
         Scenario.load(path, allow_forward=True)
     return {

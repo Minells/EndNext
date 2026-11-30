@@ -206,7 +206,7 @@ function projectHeader() {
   return node("header", {class: "project-header"},
     node("a", {href: "#"}, "Projects"),
     heading(state.project.title, "h1"),
-    state.tab !== "Runs" ? node("div", {class: "project-meta"}, code(state.project.origin || "Offline project"),
+    state.tab !== "Runs" ? node("div", {class: "project-meta"}, !state.project.origin ? code("Offline project") : null,
       node("span", {}, `OpenAPI ${state.project.openapi}`), state.project.version ? node("span", {}, `Contract ${state.project.version}`) : null) : null,
     node("nav", {"aria-label": "Project", class: "tabs"}, tabs.map(tab =>
       node("a", {href: `#${state.project.id}/${tabs.indexOf(tab)}`, "aria-current": tab === state.tab ? "page" : null}, tab)))
@@ -332,12 +332,12 @@ function renderOperations() {
               updateSelection();
             }});
             const readiness = prerequisite(entry, item);
-            const action = readiness.credential && entry.auth_profile ?
-              button(readiness.action, () => openProfiles(entry.auth_profile)) :
+            const needsProfile = readiness.credential && (entry.auth_profile || !state.project.profiles.length);
+            const action = needsProfile ? button(readiness.action, () => openProfiles(entry.auth_profile)) :
               editButton(readiness.action, entry);
             return node("article", {class: "case-row"}, select, hint(readiness.text),
               node("div", {class: "case-actions"}, action,
-                readiness.credential && entry.auth_profile ? editButton("Edit case", entry) : null,
+                needsProfile ? editButton("Edit case", entry) : null,
                 readiness.ready ? button("Review this case", event => preparePlan(entry.source === "http" ? "scan" : "suite",
                   display, event.currentTarget, [entry.name])) : null,
                 entry.source === "fixture" && entry.fixture ? button("Check attached response", event => work(event.currentTarget, "Checking fixture…", async () => {
@@ -799,14 +799,15 @@ async function loadReview(run, target) {
     const totals = Object.entries(report.counts);
     const verdicts = counts => node("div", {class: "totals"}, counts.map(([verdict, count]) =>
       node("span", {"data-verdict": verdict}, `${verdict} ${count}`)));
-    const execution = node("section", {class: "run-coverage", "aria-label": "Observed outcomes and coverage"},
-      heading("Observed outcomes", "h3"),
-      totals.some(([, count]) => count) ? verdicts(totals.filter(([, count]) => count)) : hint("No assertions recorded."),
+    const operationCoverage = node("section", {class: "run-coverage", "aria-label": "Operation coverage"},
       node("p", {}, `${checkedOperations}/${projectOperations} project operations with executed assertions in this run`),
       scope ? node("p", {}, `${scope.filter(item => item.executed).length}/${denominator} ${scopeLabel} operations with executed checks · ${scope.filter(item => item.incomplete).length}/${denominator} ${scopeLabel} operations incomplete`) :
         hint(raw.schema_version === "1" ? "This v1 report has no operation coverage." : "Operation coverage was not saved in this report."));
+    const execution = node("section", {class: "run-outcomes"},
+      heading("Observed outcomes", "h3"),
+      totals.some(([, count]) => count) ? verdicts(totals.filter(([, count]) => count)) : hint("No assertions recorded."));
     const findings = findingsFor(run, target, comparison, result.comparison_status);
-    replace(target, comparison ? [findings, execution] : [execution, findings],
+    replace(target, operationCoverage, comparison ? [findings, execution] : [execution, findings],
       node("div", {id: "single-plan", tabindex: "-1"}),
       node("section", {}, heading("Case evidence", "h3"), filterField, items),
       node("details", {class: "details"}, node("summary", {}, "Run details"),
@@ -1088,7 +1089,7 @@ const resilienceContexts = new Map();
 function resilienceView() {
   const id = state.project.id;
   const project = state.project;
-  const context = resilienceContexts.get(id) ?? {mode: "", client: "retry"};
+  const context = resilienceContexts.get(id) ?? {mode: "", client: "retry", scenarioSelection: {}};
   resilienceContexts.set(id, context);
   const call = (action, payload = {}) => api(`resilience/${action}`, {project: id, ...payload});
   const screen = node("section", {class: "resilience-flow"});
@@ -1128,8 +1129,10 @@ function resilienceView() {
       actions.update();
     }
     replace(screen,
-      button("Resilience paths", () => choose(""), {class: "back-link"}), header,
-      scenarioPicker(call, context, project.scenarios, changed), actions.content, result);
+      node("div", {class: "resilience-toolbar"}, header, button("Resilience paths", () => choose(""))),
+      node("div", {class: "resilience-workbench"},
+        scenarioPicker(call, context.scenarioSelection, mode, project.scenarios, changed),
+        node("div", {class: "resilience-actions"}, actions.content, result)));
     actions.update();
   }
   draw();
@@ -1151,10 +1154,10 @@ function seedControl(value = "") {
   return field("Seed for alternatives", "input", {value, inputmode: "numeric", required: true, pattern: "[0-9]{1,19}", autocomplete: "off"});
 }
 
-function scenarioPicker(call, context, stored, changed) {
+function scenarioPicker(call, selection, mode, stored, changed) {
   const [savedField, saved] = field("Saved scenario", "select", {}, [
-    option("", "Choose a scenario", context.scenarioName),
-    ...Object.keys(stored).map(name => option(name, name, context.scenarioName))
+    option("", "Choose a scenario", selection[mode] ?? ""),
+    ...Object.keys(stored).map(name => option(name, name, selection[mode]))
   ]);
   const sequence = node("div", {class: "scenario-sequence"});
   const draft = node("div", {class: "scenario-draft"});
@@ -1183,7 +1186,7 @@ function scenarioPicker(call, context, stored, changed) {
   }
   function select() {
     const item = Object.hasOwn(stored, saved.value) ? stored[saved.value] : null;
-    context.scenarioName = item?.name ?? "";
+    selection[mode] = item?.name ?? "";
     replace(draft);
     sequence.hidden = false;
     replace(sequence, item ? [
@@ -1207,8 +1210,8 @@ function scenarioPicker(call, context, stored, changed) {
     select();
     trigger.focus();
   }
-  async function save(scenario, seed) {
-    const item = await call("scenario", {scenario, seed, save: true});
+  async function save(scenario, seed, create = false) {
+    const item = await call("scenario", {scenario, seed, save: true, create});
     stored[item.name] = item;
     if (!saved.isConnected) return;
     if (![...saved.options].some(entry => entry.value === item.name)) saved.append(option(item.name, item.name, item.name));
@@ -1297,9 +1300,10 @@ function scenarioEditor(values, save) {
   return form({label: "Prepare and save scenario", pending: "Materializing scenario…", async run() {
     const data = Object.fromEntries([...fields].map(([key, [, control]]) => [key, key === "name" ? control.value : Number(control.value)]));
     data.steps = [...steps.children].map(item => item.readStep());
-    await save(data, seedField.hidden ? "" : seed.value).catch(error => {
+    await save(data, seedField.hidden ? "" : seed.value, true).catch(error => {
       const matchingField = [...fields].find(([key]) => error.message.includes(key));
-      if (matchingField) fieldProblem(matchingField[1][1], error.message);
+      if (/scenario name/i.test(error.message)) fieldProblem(fields.get("name")[1], error.message);
+      else if (matchingField) fieldProblem(matchingField[1][1], error.message);
       else if (!seedField.hidden && /seed/i.test(error.message)) fieldProblem(seed, error.message);
       else throw error;
     });
@@ -1455,7 +1459,7 @@ function measurementActions(call, context, project, runs, selected, showResult) 
     const attempts = status.events.filter(event => event.event === "step");
     if (changed) replace(connection, node("p", {class: "proxy-label", role: "status"}, status.running ? (ready ? "Proxy running" : "Waiting for proxy") :
       finished ? `Proxy stopped · ${caption(finished.reason)}` : "Proxy stopped"),
-      ready && status.running ? node("p", {}, code(ready.origin + "/dependency")) : null,
+      ready && status.running ? node("p", {}, code(ready.origin + "/dependency"), node("span", {class: "quiet"}, " · ", code(ready.case))) : null,
       ready && status.running ? hint("Use this as the client’s dependency URL. In Operations, review one live case and associate the request with the proxy.") : null,
       ready && status.running ? node("a", {href: `#${project.id}/0`}, "Open Operations") : null,
       attempts.length ? node("ol", {}, attempts.map(event => node("li", {}, `${event.status ?? event.outcome} · ${event.elapsed_ms} ms`))) : null);
