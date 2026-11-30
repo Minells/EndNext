@@ -55,6 +55,11 @@ class PlanConfig:
             raise InputError(
                 "The plan configuration contains invalid UTF-8 TOML."
             ) from None
+        return cls.from_document(data, path.parent)
+
+    @classmethod
+    def from_document(cls, data: dict[str, object], directory: Path) -> "PlanConfig":
+        """Validate local plan settings from a decoded configuration."""
         budget = data.get("request_budget", 0)
         if type(budget) is not int or not 0 <= budget <= MAX_REQUESTS:
             raise InputError("The plan request budget must be an integer from 0 to 20.")
@@ -71,7 +76,7 @@ class PlanConfig:
             raise InputError("The plan exceeds the 256-case limit.")
         parsed = tuple(
             sorted(
-                (_parse_case(case, path.parent) for case in cases),
+                (_parse_case(case, directory) for case in cases),
                 key=lambda case: case.name,
             )
         )
@@ -262,6 +267,7 @@ def build_plan(
     allows_http: Callable[[Case], bool] | None = None,
     offline_only: bool = False,
     load_fixture: Callable[[Path], Fixture | str] = load_plan_fixture,
+    hold_http: Callable[[Case], str | None] | None = None,
 ) -> Plan:
     known = {
         (item.operation.method, item.operation.path_template): item
@@ -311,6 +317,7 @@ def build_plan(
                 allows_http,
                 fixture_operation,
                 offline_only=offline_only,
+                hold_http=hold_http,
             )
             cost = int(case.source == "http" and reason is None)
             rules: tuple[CandidateRule, ...] = (_STATUS, _MEDIA, _SCHEMA)
@@ -359,6 +366,7 @@ def _skip_reason(
     fixture_operation: Callable[[Path], OperationKey | str],
     *,
     offline_only: bool,
+    hold_http: Callable[[Case], str | None] | None,
 ) -> str | None:
     if not selected:
         return "operation_not_selected"
@@ -394,6 +402,8 @@ def _skip_reason(
         return "path_parameters_missing_or_invalid"
     if allows_http is not None and not allows_http(case):
         return "outside_target_scope"
+    if hold_http is not None and (reason := hold_http(case)) is not None:
+        return reason
     if not has_budget:
         return "request_budget_exhausted"
     return None

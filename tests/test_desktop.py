@@ -1,0 +1,491 @@
+"""Local GUI service, case planning, evidence and process boundary regression tests."""
+
+import json
+import os
+import socket
+import time
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
+
+import httpx
+import pytest
+
+from endnext.httpx_adapter import capture_response
+from endnext.inputs import InputError
+from endnext_desktop.server import Server
+from endnext_desktop.workspace import Workspace
+
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX desktop transport")
+
+
+@contextmanager
+def listening(handler):
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def until(predicate, timeout=12):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        result = predicate()
+        if result:
+            return result
+        time.sleep(0.04)
+    pytest.fail("The local operation did not complete in time.")
+
+
+@pytest.fixture
+def desk(tmp_path):
+    workspace = Workspace(tmp_path)
+    try:
+        yield workspace
+    finally:
+        workspace.close()
+
+
+@pytest.fixture
+def demo():
+    contract = json.loads((EXAMPLES / "items.openapi.json").read_text())
+    base_operation = contract["paths"]["/items/{id}"]["get"]
+    normal = {"responses": base_operation["responses"]}
+    contract["paths"].update(
+        {
+            "/ready": {"get": normal},
+            "/slow": {"get": normal},
+            "/capture": {"post": normal},
+            "/dependency": {"get": normal},
+            "/verify-dependency": {"get": normal},
+            "/protected": {
+                "get": {
+                    **normal,
+                    "security": [{"bearer": []}],
+                }
+            },
+            "/search": {
+                "get": {
+                    **normal,
+                    "parameters": [
+                        {
+                            "in": "query",
+                            "name": "query",
+                            "required": True,
+                            "schema": {"type": "string"},
+                        }
+                    ],
+                }
+            },
+        }
+    )
+    contract["components"]["securitySchemes"] = {
+        "bearer": {"type": "http", "scheme": "bearer"}
+    }
+    state = {"proxy": "", "requests": []}
+
+    class Demo(BaseHTTPRequestHandler):
+        def do_GET(self):
+            state["requests"].append(self.path)
+            code, media, content = 200, "application/json", ""
+            if self.path == "/openapi.json":
+                content = json.dumps(contract)
+            elif self.path == "/docs":
+                media, content = (
+                    "text/html",
+                    "<html><script>SwaggerUIBundle({url: '/openapi.json'})</script></html>",
+                )
+            elif self.path == "/slow":
+                time.sleep(2)
+                content = '{"quantity":1}'
+            elif self.path == "/protected":
+                if (
+                    self.headers.get("Authorization")
+                    != "Bearer desktop-synthetic-secret"
+                ):
+                    code = 401
+                content = '{"quantity":1}'
+            elif self.path == "/verify-dependency":
+                from endnext.resilience import demo_client
+
+                with httpx.Client(base_url=state["proxy"], trust_env=False) as client:
+                    code = demo_client(client, attempts=3) or 502
+                content = '{"quantity":1}'
+            elif self.path in {"/ready", "/dependency", "/items/sample"}:
+                content = '{"quantity":1}'
+            else:
+                code = 404
+            try:
+                self.send_response(code)
+                self.send_header("Content-Type", media)
+                self.end_headers()
+                self.wfile.write(content.encode())
+            except OSError:
+                pass
+
+        def log_message(self, *_):
+            pass
+
+    with listening(Demo) as origin:
+        yield origin, state
+
+
+def project_actions(desk, project):
+    return lambda action, **data: desk.dispatch(
+        f"/api/{action}", {"project": project, **data}
+    )
+
+
+def live(call, cases, **kwargs):
+    plan = call("plan", kind="scan", cases=cases)
+    run = call(
+        "run",
+        kind="scan",
+        cases=cases,
+        authorized=True,
+        ticket=plan["ticket"],
+        **kwargs,
+    )
+    return plan, run
+
+
+def finish(call, run):
+    def ready():
+        current = next(item for item in call("history") if item["id"] == run["id"])
+        return current if current["state"] not in {"running", "cancelling"} else None
+
+    return until(ready)
+
+
+def test_loopback_session_host_origin_and_closed_asset_paths(desk):
+    with Server(desk) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            with httpx.Client(base_url=server.origin, trust_env=False) as client:
+                root = client.get("/")
+                assert root.status_code == 200 and server.token in root.text
+                assert (
+                    "frame-ancestors 'none'" in root.headers["content-security-policy"]
+                )
+                assert (
+                    client.get("/", headers={"Host": "example.test"}).status_code == 403
+                )
+                assert client.get("/api/projects").status_code == 404
+                headers = {"Origin": server.origin, "X-EndNext-Session": server.token}
+                assert client.post("/api/projects", json={}).status_code == 403
+                assert (
+                    client.post(
+                        "/api/projects",
+                        json={},
+                        headers={**headers, "Origin": "https://example.test"},
+                    ).status_code
+                    == 403
+                )
+                assert (
+                    client.post(
+                        "/api/projects",
+                        json={},
+                        headers={**headers, "Sec-Fetch-Site": "cross-site"},
+                    ).status_code
+                    == 403
+                )
+                assert (
+                    client.post("/api/projects", json={}, headers=headers).json() == []
+                )
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_live_preflight_budget_cancel_and_scoped_credentials(desk, demo):
+    origin, observations = demo
+    project = desk.dispatch("/api/connect", {"address": origin + "/docs"})
+    call = project_actions(desk, project["id"])
+    names = {
+        entry["operation"]: name for name, entry in call("project")["cases"].items()
+    }
+    ready, protected, slow, search = (
+        names[f"GET /{name}"] for name in ["ready", "protected", "slow", "search"]
+    )
+    with pytest.raises(InputError, match="Review the live plan"):
+        call("run", kind="scan", cases=[ready], authorized=True)
+    plan = call("plan", kind="scan", cases=[ready])
+    call("settings", budget=0)
+    with pytest.raises(InputError, match="plan changed"):
+        call("run", kind="scan", cases=[ready], authorized=True, ticket=plan["ticket"])
+    plan, run = live(call, [ready, search])
+    assert plan["requests_planned"] == 0
+    assert finish(call, run)["exit_code"] == 2
+    report = call("review", run=run["id"])["raw"]
+    assert {item["reason"] for item in report["cases"]} == {
+        "request_budget_exhausted",
+        "required_query_parameters_missing",
+    }
+
+    call("settings", budget=20, profile="test", credential="")
+    call(
+        "case",
+        case={
+            "name": protected,
+            "operation": "GET /protected",
+            "source": "http",
+            "auth_profile": "test",
+            "expected_access": "allow",
+        },
+    )
+    _, absent = live(call, [protected])
+    assert finish(call, absent)["exit_code"] == 2
+    assert call("review", run=absent["id"])["raw"]["requests_sent"] == 0
+    assert "/protected" not in observations["requests"]
+    call("settings", profile="test", credential="desktop-synthetic-secret")
+    assert call("project")["session_profiles"] == ["test"]
+    plan, granted = live(call, [protected])
+    assert finish(call, granted)["exit_code"] == 0
+    repeated = call(
+        "run", kind="scan", cases=[protected], authorized=True, ticket=plan["ticket"]
+    )
+    assert repeated["id"] == granted["id"]
+    serialized = json.dumps(call("review", run=granted["id"]))
+    assert "desktop-synthetic-secret" not in serialized
+    assert observations["requests"].count("/protected") == 1
+    for path in desk.root.glob("projects.sqlite3*"):
+        assert b"desktop-synthetic-secret" not in path.read_bytes()
+
+    _, cancelled = live(call, [ready, slow])
+    progress = desk.work / cancelled["id"] / "progress.json"
+    until(progress.exists)
+    call("cancel", run=cancelled["id"])
+    assert finish(call, cancelled)["state"] == "cancelled"
+    partial = call("review", run=cancelled["id"])["raw"]
+    assert [item["case"] for item in partial["cases"]] == [ready]
+
+
+def test_offline_post_capture_mixed_export_baseline_and_expiration(
+    desk, demo, tmp_path
+):
+    origin, observations = demo
+    project = desk.dispatch("/api/connect", {"address": origin + "/openapi.json"})
+    call = project_actions(desk, project["id"])
+    target = tmp_path / "captured.json"
+    capture_response(
+        httpx.Response(
+            200, json={"quantity": 8}, headers={"Set-Cookie": "secret-value"}
+        ),
+        case="captured-post",
+        method="POST",
+        path_template="/capture",
+        expected_status=200,
+    ).save_fixture(target)
+    content = target.read_text()
+    assert "secret-value" not in content
+    with pytest.raises(InputError, match="Confirm saving"):
+        call("capture", document=content, consent=False)
+    call("capture", document=content, consent=True)
+    assert "/capture" not in observations["requests"]
+    call(
+        "case",
+        case={"name": "missing", "operation": "POST /capture", "source": "fixture"},
+    )
+    scan = call("run", kind="suite", cases=["captured-post", "missing"])
+    assert finish(call, scan)["exit_code"] == 2
+    evidence = call("review", run=scan["id"])["raw"]
+    assert evidence["counts"]["PASS"] == 4
+    assert evidence["counts"]["INCONCLUSIVE"] == 1
+    assert any(item["incomplete"] for item in evidence["coverage"]["operations"])
+    call(
+        "capture",
+        document=content.replace('"captured-post"', '"second-post"'),
+        consent=True,
+    )
+    full = call("run", kind="suite", cases=["captured-post", "second-post"])
+    assert finish(call, full)["exit_code"] == 0
+    call("settings", baseline=full["id"])
+    changed = json.loads(content)
+    changed["body"]["quantity"] = "eight"
+    call("capture", document=json.dumps(changed), consent=True)
+    current = call("run", kind="suite", cases=["captured-post"])
+    assert finish(call, current)["exit_code"] == 1
+    comparison = call("review", run=current["id"])["model"]["comparison"]
+    failure = next(
+        entry
+        for entry in comparison["changes"]
+        if entry["change"]["kind"] == "new_failure"
+    )
+    assert failure["current"]["assertion"]["field"] == "/quantity"
+    assert comparison["diff"]["counts"]["unverified"] > 0
+    fingerprint = failure["change"]["current"]["fingerprint"]
+    for expiry, status in [("2090-01-01", "active"), ("2000-01-01", "expired")]:
+        call(
+            "exception",
+            fingerprint=fingerprint,
+            reason="Synthetic test exception",
+            expires_on=expiry,
+        )
+        changes = call("review", run=current["id"])["model"]["comparison"]["changes"]
+        assert (
+            next(
+                item["change"]["exception"]["status"]
+                for item in changes
+                if item["change"]["exception"]
+            )
+            == status
+        )
+    exported = call("offline-export")["text"]
+    assert call("offline-import", document=exported, format="json")["imported"] == 3
+    assert (
+        "baseline" in call("export", run=current["id"], format="html")["text"].lower()
+    )
+
+
+def test_resilience_editor_seed_measurement_assessment_correlation(desk, demo):
+    origin, observations = demo
+    project = desk.dispatch("/api/connect", {"address": origin + "/openapi.json"})
+    call = project_actions(desk, project["id"])
+    template = (EXAMPLES / "resilience-template.toml").read_text()
+    first = call(
+        "resilience/generate", scenario=template, seed="9007199254740993", save=True
+    )
+    assert first == call(
+        "resilience/generate", scenario=template, seed="9007199254740993"
+    )
+    simulated = json.loads(
+        call("resilience/simulate", scenario=first["text"], client="retry")["text"]
+    )
+    assert simulated["cases"][0]["source"] == "simulated_http"
+    proxy = (EXAMPLES / "resilience-proxy.toml").read_text()
+    call(
+        "resilience/proxy-start",
+        scenario=proxy,
+        upstream=origin,
+        authorized=True,
+        port=0,
+    )
+
+    def ready():
+        status = call("resilience/proxy-status")
+        return status["events"][0] if status["events"] else None
+
+    event = until(ready)
+    observations["proxy"] = event["origin"]
+    case = next(
+        name
+        for name, value in call("project")["cases"].items()
+        if value["operation"] == "GET /verify-dependency"
+    )
+    _, run = live(call, [case], use_proxy=True)
+    assert finish(call, run)["exit_code"] == 0
+    with pytest.raises(InputError, match="different proxy run"):
+        call(
+            "resilience/proxy-link",
+            observation='{"run_id":"00000000-0000-0000-0000-000000000000","status":200,"elapsed_ms":1}',
+        )
+    call("resilience/proxy-link", run=run["id"])
+    until(lambda: not call("resilience/proxy-status")["running"])
+    assessed = call("resilience/assess", scenario=proxy, run=run["id"])["text"]
+    evidence = json.loads(assessed)
+    assert evidence["dependency_attempts"] == 3 and evidence["final_status"] == 200
+    with pytest.raises(InputError):
+        call("resilience/assess", scenario=first["text"], run=run["id"])
+    correlated = json.loads(
+        call("resilience/correlate", run=run["id"], assessment=assessed)["text"]
+    )
+    assert correlated["kind"] == "scan_resilience_correlation"
+    call("resilience/proxy-stop")
+    port = int(event["origin"].rsplit(":", 1)[1])
+    with socket.socket() as client:
+        assert client.connect_ex(("127.0.0.1", port)) != 0
+
+
+def test_discovery_prefixed_docs_refresh_offline_import_and_v1(desk):
+    contract = json.loads((EXAMPLES / "items.openapi.json").read_text())
+    contract["paths"] = {
+        "/prefix" + path: item for path, item in contract["paths"].items()
+    }
+    status = {"version": "1.0"}
+
+    class Service(BaseHTTPRequestHandler):
+        def do_GET(self):
+            response_type = "application/json"
+            if self.path == "/prefix/guide":
+                response_type = "text/html"
+                data = (
+                    "<html><script>SwaggerUIBundle({url:'schema.json'})</script></html>"
+                )
+            elif self.path == "/prefix/schema.json":
+                contract["info"]["version"] = status["version"]
+                data = json.dumps(contract)
+            elif self.path == "/incompatible.json":
+                data = json.dumps({**contract, "openapi": "3.0.0"})
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", response_type)
+            self.end_headers()
+            self.wfile.write(data.encode())
+
+        def log_message(self, *_):
+            pass
+
+    with listening(Service) as origin:
+        with pytest.raises(InputError, match="Only OpenAPI 3.1.x"):
+            desk.dispatch("/api/connect", {"address": origin + "/incompatible.json"})
+        project = desk.dispatch("/api/connect", {"address": origin + "/prefix/guide"})
+        assert project["schema_url"] == origin + "/prefix/schema.json"
+        assert project["prefix"] == "/prefix"
+        call = project_actions(desk, project["id"])
+        with pytest.raises(InputError, match="Select between"):
+            call("plan", kind="scan", cases=[])
+        status["version"] = "2.0"
+        fresh = call("refresh")
+        assert fresh["review_digest"] == project["digest"]
+        assert fresh["digest"] != project["digest"]
+        call("settings", acknowledge=True)
+        assert "review_digest" not in call("project")["project"]
+
+    with pytest.raises(InputError, match="unreachable"):
+        desk.dispatch("/api/connect", {"address": origin + "/prefix/schema.json"})
+
+    corpus = EXAMPLES / "framework_corpus" / "fastapi"
+    offline = desk.dispatch(
+        "/api/connect", {"document": (corpus / "openapi.json").read_text()}
+    )
+    call = project_actions(desk, offline["id"])
+    result = call(
+        "offline-import",
+        document=(corpus / "suite.toml").read_text(),
+        format="toml",
+        files={"item.json": (corpus / "item.json").read_text()},
+    )
+    cases = call("project")["cases"]
+    assert result["imported"] == len(cases)
+    attached = next(name for name, item in cases.items() if "fixture" in item)
+    checked = call("run", kind="check", cases=[attached])
+    assert finish(call, checked)["exit_code"] == 0
+    assert call("review", run=checked["id"])["raw"]["schema_version"] == "2"
+    v1 = {
+        "schema_version": "1",
+        "case": "legacy",
+        "operation": {"method": "GET", "path_template": "/legacy"},
+        "source": "imported_fixture",
+        "assertions": [
+            {
+                "verdict": "PASS",
+                "rule": "legacy",
+                "expectation": "Observed",
+                "reason": "Valid",
+            }
+        ],
+    }
+    baseline = call("import-report", document=json.dumps(v1))
+    call("settings", baseline=baseline["id"])
+    model = call("review", run=checked["id"])["model"]
+    assert model["comparison"]["diff"]["compared_checks"] == 0
+    assert model["comparison"]["baseline"]["coverage"] is None

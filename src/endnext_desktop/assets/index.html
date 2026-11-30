@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="endnext-session" content="__SESSION__">
+  <title>EndNext</title>
+  <link rel="icon" href="/symbol.svg">
+  <link rel="stylesheet" href="/tokens.css">
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="top"><a href="/" aria-label="EndNext home"><img src="/logo-dark.svg" width="164" alt="EndNext"></a></header>
+  <main id="main" tabindex="-1">
+    <p id="message" role="status"></p>
+    <div id="view">
+      <section class="connect" aria-labelledby="connect-title">
+        <h1 id="connect-title">Connect an API</h1>
+        <form id="connect">
+          <label for="address">Local service URL</label>
+          <input id="address" name="address" type="url" required placeholder="http://127.0.0.1:8000/docs" autocomplete="off" spellcheck="false">
+          <button class="primary">Connect API</button>
+        </form>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

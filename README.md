@@ -34,6 +34,19 @@
 
 When an API response breaks its contract, you need to know which operation and field changed and whether the failure is new. EndNext turns a saved response into evidence you can review even after the service shuts down. For local integration testing, it can also collect responses from explicitly selected endpoints.
 
+## Use the macOS desktop app
+
+Open `EndNext.app` in Finder, then choose **Connect an API** and enter your
+loopback service URL, Swagger documentation URL, or OpenAPI schema URL.
+Review the proposed cases in **Operations** and the evidence in **Runs**.
+Choose a baseline to compare a later run, or import an OpenAPI file to
+work with saved responses offline.
+
+The local build includes Python and opens the interface in your default
+browser. The verified bundle targets macOS Apple Silicon. See the
+[desktop guide](docs/DESKTOP.md) for the two-visit demo, offline and
+resilience workflows, build instructions, and acceptance evidence.
+
 ## How it works
 
 ```text
