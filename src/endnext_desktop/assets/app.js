@@ -8,6 +8,7 @@ const tabs = ["Operations", "Runs", "Resilience", "Project settings"];
 let fieldIndex = 0;
 let poll = 0;
 let pageEpoch = 0;
+const planRequests = new WeakMap();
 
 function node(tag, attrs = {}, ...children) {
   const element = document.createElement(tag);
@@ -165,107 +166,234 @@ function projectHeader() {
   );
 }
 
-function currentCases() {
-  return Object.values(state.cases).filter(item => item.operation === state.operation);
+function securityFor(operation) {
+  const inherited = operation.declared_security == null;
+  const requirements = operation.declared_security ?? state.project.security ?? [];
+  const anonymous = !requirements.length || requirements.some(item => !Object.keys(item).length);
+  return {requirements, anonymous, source: inherited ?
+    (state.project.security == null ? "No security declaration" : "Inherited from the contract") :
+    "Declared on this operation"};
 }
 
 function prerequisite(item, operation) {
-  if (item.source === "fixture") return item.fixture ? "Imported response" : "Fixture missing";
-  if (item.auth_profile && !state.sessionProfiles.includes(item.auth_profile)) return "Session credential required";
+  if (item.source === "fixture") return item.fixture ?
+    {text: "Response attached", ready: true, action: "Edit case"} :
+    {text: "Response missing", action: "Attach response"};
+  if ((item.auth_profile && !state.sessionProfiles.includes(item.auth_profile)) ||
+      (!item.auth_profile && !securityFor(operation).anonymous)) {
+    return {text: "Credential required", action: "Connect credential", credential: true};
+  }
   const missing = operation.parameters.filter(parameter => parameter.required && !String(
     item[`${parameter.location}_parameters`]?.[parameter.name] ?? "").length);
-  if (missing.length) return `Needs ${missing.map(parameter => parameter.name).join(", ")}`;
-  if (!item.expected_status && !item.auth_profile) return "Choose expected status";
-  return "Ready for review";
+  if (missing.length) return {text: `Needs ${missing.map(parameter => parameter.name).join(", ")}`,
+    action: `Set ${missing.map(parameter => parameter.name === "id" ? "item ID" : parameter.name).join(", ")}`};
+  if (!item.expected_status && !item.auth_profile) return {text: "Expected status required", action: "Choose expected status"};
+  return {text: "Ready to review", ready: true, action: "Edit case"};
 }
 
 function renderOperations() {
   const [searchField, search] = field("Filter operations", "input", {type: "search", value: state.filter});
   const list = node("div", {class: "operations-list"});
+  const count = node("p", {class: "quiet", role: "status"});
   const detail = node("div", {class: "operation-detail"});
+  const display = node("div", {id: "plan-display", tabindex: "-1"});
+  const summary = node("p", {class: "plan-summary", role: "status"});
+  const operations = state.project.operations;
+  let visible = [];
+  let selectionVersion = 0;
+  let summaryTimer;
+  let editing = false;
+  const entriesFor = key => Object.values(state.cases).filter(entry => entry.operation === key);
+  const mode = state.project.origin ? "scan" : "suite";
+
+  function markCurrent() {
+    for (const row of list.children) {
+      if (row.dataset.key === state.operation) row.setAttribute("aria-current", "true");
+      else row.removeAttribute("aria-current");
+    }
+  }
+
+  function edit(item, entry, trigger) {
+    editing = true;
+    const returnAction = trigger.dataset.action;
+    caseEditor(item, entry, detail, (saved = false) => {
+      editing = false;
+      showList();
+      showDetail();
+      if (saved) updateSelection();
+      [...detail.querySelectorAll("[data-action]")].find(control => control.dataset.action === returnAction)?.focus();
+    });
+  }
+
+  function rowStatus(item) {
+    const cases = entriesFor(item.key);
+    if (!cases.length) return "Attach response";
+    const statuses = cases.map(entry => prerequisite(entry, item));
+    if (statuses.length === 1) return statuses[0].ready ? statuses[0].text : statuses[0].action;
+    const ready = statuses.filter(status => status.ready).length;
+    return `${ready} ready · ${cases.length - ready} need input`;
+  }
+
   function showList() {
     const query = state.filter.trim().toLowerCase();
-    list.replaceChildren(...state.project.operations.filter(item => item.key.toLowerCase().includes(query)).map(item =>
-      button(pathLabel(item.operation), () => {
-        state.operation = item.key;
-        for (const row of list.children) row.removeAttribute("aria-current");
-        const selected = [...list.children].find(row => row.dataset.key === state.operation);
-        selected?.setAttribute("aria-current", "true");
-        showDetail();
-      }, {class: "operation-row", "data-key": item.key, "aria-current": item.key === state.operation ? "true" : null})
-    ));
-    if (!list.children.length) list.append(hint("No matching operations."));
+    visible = operations.filter(item => item.key.toLowerCase().includes(query));
+    if (!visible.some(item => item.key === state.operation)) state.operation = visible[0]?.key ?? "";
+    count.textContent = `${visible.length} of ${operations.length} operations`;
+    list.replaceChildren(...visible.map(item => button([pathLabel(item.operation),
+      node("span", {class: "row-status"}, rowStatus(item))], () => {
+      if (item.key === state.operation && !editing) return;
+      state.operation = item.key;
+      editing = false;
+      markCurrent();
+      showDetail();
+    }, {class: "operation-row", "data-key": item.key})));
+    markCurrent();
   }
+
   function showDetail() {
-    const item = state.project.operations.find(entry => entry.key === state.operation);
-    if (!item) return detail.replaceChildren(hint("Choose an operation to see its cases and evidence."));
+    const item = visible.find(entry => entry.key === state.operation);
+    if (!item) {
+      replace(detail, heading("No matching operations"), button("Clear filter", () => {
+        search.value = "";
+        applyFilter();
+        search.focus();
+      }));
+      return;
+    }
+    const cases = entriesFor(item.key);
     const evidence = state.lastEvidence?.model?.results?.filter(entry =>
       `${entry.case.operation.method} ${entry.case.operation.path_template}` === item.key) ?? [];
-    const missingEvidence = evidence.length === 0 || evidence.every(entry => ["SKIPPED", "ERROR", "INCONCLUSIVE"].includes(entry.assertion.verdict));
+    const missingEvidence = !evidence.some(entry => ["PASS", "FAIL", "WARN"].includes(entry.assertion.verdict));
+    const security = securityFor(item);
+    const declared = Object.entries(item.response_media_types);
+    const editButton = (label, entry, attrs = {}) => button(label, event => edit(item, entry, event.currentTarget),
+      {"data-action": entry.name || entry.source, ...attrs});
     replace(detail,
       node("h2", {}, pathLabel(item.operation)),
-      node("dl", {class: "metadata"}, node("dt", {}, "Declared responses"),
-        node("dd", {}, Object.entries(item.response_media_types).map(([status, types]) => node("div", {}, code(status), " ", types.join(", ")))),
-        node("dt", {}, "Declared security"), node("dd", {}, code(JSON.stringify(item.declared_security ?? state.project.security ?? [])))),
+      node("p", {class: "quiet"}, security.anonymous ? "Anonymous requests allowed by contract" : "Authentication required by contract",
+        declared.length ? [" · HTTP ", declared.map(([status]) => status).join(", ")] : null),
       node("div", {class: "junction"},
         node("section", {class: "contract-side"},
           heading("Cases", "h3"),
-          currentCases().map(entry => {
+          !cases.length ? hint("No cases configured for this operation.") : null,
+          cases.map(entry => {
             const [select] = checkbox(`Select ${entry.name}`, {checked: state.selected.has(entry.name), onchange: event => {
               if (event.currentTarget.checked) state.selected.add(entry.name);
               else state.selected.delete(entry.name);
-              selectionCount.textContent = `${state.selected.size} selected`;
+              updateSelection();
             }});
-            return node("article", {class: "case-row"}, select, hint(prerequisite(entry, item)),
-              button("Edit case", () => caseEditor(item, entry, detail, showDetail)),
-              button("Review this case", event => preparePlan(entry.source === "http" ? "scan" : "suite",
-                document.querySelector("#plan-display"), event.currentTarget, [entry.name])),
-              entry.source === "fixture" && entry.fixture ? button("Check attached response", event => work(event.currentTarget, "Checking fixture…", async () => {
-                const run = await projectApi("run", {kind: "check", cases: [entry.name]});
-                go(state.project.id, "Runs", run.id);
-              })) : null);
+            const readiness = prerequisite(entry, item);
+            const action = readiness.credential && entry.auth_profile ?
+              button(readiness.action, () => go(state.project.id, "Project settings")) :
+              editButton(readiness.action, entry);
+            return node("article", {class: "case-row"}, select, hint(readiness.text),
+              node("div", {class: "case-actions"}, action,
+                readiness.credential && entry.auth_profile ? editButton("Edit case", entry) : null,
+                readiness.ready ? button("Review this case", event => preparePlan(entry.source === "http" ? "scan" : "suite",
+                  display, event.currentTarget, [entry.name])) : null,
+                entry.source === "fixture" && entry.fixture ? button("Check attached response", event => work(event.currentTarget, "Checking fixture…", async () => {
+                  const run = await projectApi("run", {kind: "check", cases: [entry.name]});
+                  go(state.project.id, "Runs", run.id);
+                })) : null));
           }),
-          node("div", {class: "actions"}, button("Add live case", () => caseEditor(item, {source: "http"}, detail, showDetail), {disabled: !state.project.origin || item.operation.method !== "GET"}),
-            button("Add offline case", () => caseEditor(item, {source: "fixture"}, detail, showDetail)))),
-        node("section", {class: "evidence-side"},
-          heading("Latest evidence", "h3"),
-          missingEvidence ? hint("This operation still needs verification evidence.") : null,
-          evidence.length ? evidence.map(entry => assertionRow(entry.assertion)) : null)
-      )
+          node("div", {class: "actions"},
+            !cases.some(entry => entry.source === "fixture" && !entry.fixture) ? editButton("Attach response", {source: "fixture"}) : null,
+            state.project.origin && item.operation.method === "GET" ? editButton("Add live case", {source: "http"}) : null)),
+        node("section", {class: "evidence-side"}, heading("Latest evidence", "h3"),
+          missingEvidence ? hint("No executed checks recorded for this operation.") : null,
+          evidence.map(entry => assertionRow(entry.assertion))) ),
+      node("details", {class: "details"}, node("summary", {}, "Contract details"),
+        node("dl", {class: "metadata"}, node("dt", {}, "Declared responses"),
+          node("dd", {}, declared.length ? declared.map(([status, types]) => node("div", {}, code(status), " ", types.join(", "))) : "None"),
+          node("dt", {}, "Declared security"),
+          node("dd", {}, security.source, node("div", {}, code(JSON.stringify(security.requirements))))))
     );
   }
-  search.addEventListener("input", () => { state.filter = search.value; showList(); });
-  const selectionCount = node("span", {class: "quiet"}, `${state.selected.size} selected`);
-  const request = state.repeat;
-  const empty = node("div", {id: "plan-display", tabindex: "-1"});
+
+  function applyFilter() {
+    const previous = state.operation;
+    state.filter = search.value;
+    showList();
+    if (state.operation !== previous) {
+      editing = false;
+      showDetail();
+    }
+  }
+
+  function updateSelection() {
+    const version = ++selectionVersion;
+    clearTimeout(summaryTimer);
+    planRequests.delete(display);
+    display.replaceChildren();
+    const names = planCases(mode, [...state.selected]);
+    const selected = `${state.selected.size} selected`;
+    const budget = `budget ${mode === "scan" ? state.project.budget : "offline"}`;
+    if (reviewLive) reviewLive.disabled = !state.selected.size;
+    reviewOffline.disabled = !planCases("suite", [...state.selected]).length;
+    summary.textContent = `${selected} · ${names.length ? "checking planned requests…" : "0 requests"} · ${budget}`;
+    if (!names.length) return;
+    summaryTimer = setTimeout(async () => {
+      if (!summary.isConnected || version !== selectionVersion) return;
+      try {
+        const plan = await projectApi("plan", {kind: mode, cases: names, summary: true});
+        if (summary.isConnected && version === selectionVersion) {
+          summary.textContent = `${selected} · ${plan.requests_planned} planned request${plan.requests_planned === 1 ? "" : "s"} · ${budget}`;
+        }
+      } catch (error) {
+        if (summary.isConnected && version === selectionVersion) summary.textContent = `${selected} · ${error.message} · ${budget}`;
+      }
+    }, 180);
+  }
+
+  function reviewSelection(kind, event) {
+    const version = selectionVersion;
+    preparePlan(kind, display, event.currentTarget, [...state.selected], () => version === selectionVersion);
+  }
+  search.addEventListener("input", applyFilter);
+  const reviewLive = mode === "scan" ? button("Review live run", event => reviewSelection("scan", event), {class: "primary"}) : null;
+  const reviewOffline = button("Review offline suite", event => reviewSelection("suite", event), {class: mode === "suite" ? "primary" : null});
   const runBar = node("div", {class: "run-bar"},
-    node("div", {}, node("strong", {}, "Execution environment"), node("div", {}, code(state.project.origin ? state.project.origin + state.project.prefix : "Offline fixtures"))),
-    selectionCount,
-    state.project.origin ? button("Review live run", event => preparePlan("scan", empty, event.currentTarget), {class: "primary"}) : null,
-    button("Review offline suite", event => preparePlan("suite", empty, event.currentTarget), {class: !state.project.origin ? "primary" : null}),
+    node("div", {}, node("strong", {}, "Execution environment"), node("div", {}, code(state.project.origin ? state.project.origin + state.project.prefix : "Offline fixtures")), summary),
+    reviewLive, reviewOffline,
     activeRun() ? button("View active run", () => go(state.project.id, "Runs", activeRun().id)) : null);
   if (state.project.review_digest) runBar.prepend(hint("The contract changed. Review saved cases in this revision before running."));
   showList();
   showDetail();
-  if (request) {
+  updateSelection();
+  state.refreshOperationEvidence = () => {
+    if (!editing && !detail.contains(document.activeElement)) showDetail();
+  };
+  if (state.repeat) {
+    const kind = state.repeat.kind === "suite" ? "suite" : "scan";
     state.repeat = null;
-    setTimeout(() => preparePlan(request.kind === "suite" ? "suite" : "scan", empty, null), 0);
+    const version = selectionVersion;
+    setTimeout(() => preparePlan(kind, display, null, [...state.selected], () => version === selectionVersion), 0);
   }
-  return node("section", {}, runBar, empty,
-    node("div", {class: "workbench"}, node("aside", {class: "inventory", "aria-label": "Operation inventory"}, searchField,
-      hint(`${state.project.operations.length} operations`), list), detail));
+  return node("section", {}, runBar, display,
+    node("div", {class: "workbench"}, node("aside", {class: "inventory", "aria-label": "Operation inventory"}, searchField, count, list), detail));
 }
 
-async function preparePlan(kind, display, control, names = [...state.selected]) {
+function planCases(kind, names) {
+  return kind === "suite" ? names.filter(name => state.cases[name]?.source === "fixture") : names;
+}
+
+async function preparePlan(kind, display, control, names = [...state.selected], isCurrent = () => true) {
+  const request = Symbol();
+  planRequests.set(display, request);
+  const current = () => display.isConnected && planRequests.get(display) === request && isCurrent();
   await work(control, "Checking selection and budget…", async () => {
-    const requested = kind === "suite" ? names.filter(name => state.cases[name]?.source === "fixture") : names;
-    const plan = await projectApi("plan", {cases: requested, kind});
-    if (!display.isConnected) return;
+    const requested = planCases(kind, names);
+    const plan = await projectApi("plan", {cases: requested, kind}).catch(error => {
+      if (current()) throw error;
+    });
+    if (!plan) return;
+    if (!current()) return;
     const target = state.project.origin + state.project.prefix;
     const [authorization, approved] = checkbox(`I authorize the listed GET requests to ${target}`, {required: true});
 
     const [proxyField, useProxy] = checkbox("Associate this request with the running resilience proxy");
     const proxy = kind === "scan" && plan.requests_planned === 1 ? await projectApi("resilience/proxy-status").catch(() => null) : null;
+    if (!current()) return;
     const formNode = form({label: kind === "scan" ? "Run selected cases" : "Run offline suite", pending: "Starting run…", async run() {
       const run = await projectApi("run", {kind, cases: requested, authorized: kind === "scan" && approved.checked, use_proxy: useProxy.checked, ticket: plan.ticket});
       go(state.project.id, "Runs", run.id);
@@ -340,9 +468,7 @@ function caseEditor(operation, entry, detail, done) {
     } else if (entry.fixture) caseData.fixture = entry.fixture;
     state.cases = await projectApi("case", {case: caseData, ...(observation ? {observation} : {})});
     state.selected.add(caseData.name);
-    document.querySelector(".run-bar .quiet").textContent = `${state.selected.size} selected`;
-    done();
-    detail.querySelector(".case-row button")?.focus();
+    done(true);
   }}, nameField, statusField,
     source === "http" ? [
       hint("Approve this case’s concrete target and expected status before running it."),
@@ -355,7 +481,7 @@ function caseEditor(operation, entry, detail, done) {
       hint("Saved fixtures include the body and may contain sensitive data. Attach only data you want in this project.")
     ]);
   detail.replaceChildren(node("h2", {}, pathLabel(operation.operation)), heading(editing ? "Edit case" : "Add case", "h3"), editor,
-    button("Back to cases", () => {done(); detail.querySelector(".case-row button")?.focus();}));
+    button("Back to cases", () => done()));
   name.focus();
 }
 
@@ -377,6 +503,7 @@ function reviewCase(run, item, result) {
     hint(caption(item.source) + (raw?.reason ? ` · ${caption(raw.reason)}` : "")),
     state.project.operations.some(entry => entry.key === `${item.operation.method} ${item.operation.path_template}`) ? button("Open operation", () => {
       state.operation = `${item.operation.method} ${item.operation.path_template}`;
+      if (!state.operation.toLowerCase().includes(state.filter.trim().toLowerCase())) state.filter = "";
       state.restoreOperation = true;
       go(state.project.id, "Operations");
     }) : null,
@@ -609,14 +736,7 @@ async function loadPage(focus = false) {
         const result = await projectApi("review", {run: latest.id});
         if (epoch === pageEpoch) {
           state.lastEvidence = result;
-          // Preserve the currently focused operation and filter on background evidence load.
-          const active = document.activeElement;
-          const key = active?.dataset.key;
-          if (!view.contains(active) || key) {
-            if (view.querySelector("form")) return;
-            render();
-            if (key) [...view.querySelectorAll("[data-key]")].find(item => item.dataset.key === key)?.focus();
-          }
+          state.refreshOperationEvidence?.();
         }
       } catch {
         // Opening a project remains possible when its latest evidence cannot be read.

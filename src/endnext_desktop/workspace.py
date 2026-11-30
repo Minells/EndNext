@@ -371,6 +371,8 @@ class Workspace:
             folder = Path(temp)
             config = self._prepare(project, contract, data, folder, "plan")
             plan = decode_json(invoke("plan", [temp], folder), "plan")
+        if data.get("summary") is True:
+            return plan
         now = time.monotonic()
         self.previews = {key: val for key, val in self.previews.items() if val[2] > now}
         if len(self.previews) >= 128:

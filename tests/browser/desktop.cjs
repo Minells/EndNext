@@ -92,14 +92,16 @@ async function flow(engine, service) {
     await visible(page.getByRole("heading", {name: "Items", exact: true}));
     const hash = new URL(page.url()).hash;
     const operations = page.getByRole("navigation", {name: "Project"}).getByRole("link", {name: "Operations"});
-    await visible(page.getByText("4 operations", {exact: true}));
+    await visible(page.getByText("4 of 4 operations", {exact: true}));
+    await verifyOperationFilter(page);
+    await verifyBudget(page);
     await accessibility(page);
     await runLive(page);
     await visible(page.getByText("1 sent · 1/20 attempts"));
     await visible(page.getByText("path parameters missing or invalid", {exact: false}).first());
     await operations.click();
-    await page.getByRole("button", {name: "GET /items/{id}", exact: true}).click();
-    await page.getByRole("button", {name: "Edit case", exact: true}).click();
+    await page.getByRole("button", {name: "GET /items/{id} Set item ID", exact: true}).click();
+    await page.getByRole("button", {name: "Set item ID", exact: true}).click();
     await page.getByLabel("id (path, required)").fill("sample");
     await page.getByRole("button", {name: "Save case"}).click();
     await runLive(page);
@@ -164,6 +166,43 @@ async function flow(engine, service) {
   }
 }
 
+async function verifyOperationFilter(page) {
+  const filter = page.getByLabel("Filter operations");
+  const detail = page.locator(".operation-detail h2");
+  const selected = page.getByText("2 selected · 1 planned request · budget 20", {exact: true});
+  await visible(selected);
+  await filter.pressSequentially("/items");
+  assert.equal(await filter.evaluate(input => input === document.activeElement), true);
+  await visible(page.getByText("3 of 4 operations", {exact: true}));
+  assert.equal(await detail.textContent(), "GET /items");
+  await page.getByRole("button", {name: "POST /items/search Attach response", exact: true}).click();
+  await filter.fill("/items/search");
+  await visible(page.getByText("1 of 4 operations", {exact: true}));
+  assert.equal(await detail.textContent(), "POST /items/search");
+  await filter.fill("no-matching-operation");
+  await visible(page.getByText("0 of 4 operations", {exact: true}));
+  await visible(page.getByRole("heading", {name: "No matching operations"}));
+  await page.getByRole("button", {name: "Clear filter"}).click();
+  assert.equal(await filter.evaluate(input => input === document.activeElement), true);
+  await visible(selected);
+  const long = page.locator(".operation-row").filter({hasText: "HEAD"});
+  const method = long.locator(".method");
+  assert.equal(await method.evaluate(badge => getComputedStyle(badge).whiteSpace), "nowrap");
+  assert.equal(await filter.inputValue(), "");
+}
+
+async function verifyBudget(page) {
+  const navigation = page.getByRole("navigation", {name: "Project"});
+  for (const budget of [0, 20]) {
+    await navigation.getByRole("link", {name: "Project settings"}).click();
+    await page.getByLabel("Request budget").fill(String(budget));
+    await page.getByRole("button", {name: "Save scope"}).click();
+    await visible(page.getByText("Execution scope saved.", {exact: true}));
+    await navigation.getByRole("link", {name: "Operations"}).click();
+    await visible(page.getByText(`2 selected · ${budget ? "1 planned request" : "0 planned requests"} · budget ${budget}`, {exact: true}));
+  }
+}
+
 async function verifyOfflineAndResilience(page, url, engine) {
   await page.goto(url);
   await page.getByText("Use a schema URL or import a file").click();
@@ -212,7 +251,7 @@ async function verifyMeasured(page, url) {
     const proxy = (await endpoint.textContent()).replace(/\/dependency$/, "");
     fs.writeFileSync(dependency, proxy);
     await link("Operations").click();
-    await page.getByRole("button", {name: "GET /verify-dependency", exact: true}).click();
+    await page.getByRole("button", {name: "GET /verify-dependency Ready to review", exact: true}).click();
     await page.getByRole("button", {name: "Review this case", exact: true}).click();
     await page.getByRole("checkbox", {name: /I authorize the listed GET/}).check();
     await page.getByRole("checkbox", {name: /Associate this request/}).check();

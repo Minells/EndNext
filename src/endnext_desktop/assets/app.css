@@ -59,7 +59,7 @@ summary { cursor: pointer; padding: .65rem 0; }
 .operation-row[aria-current] { border-inline-start-color: var(--en-color-text); font-weight: 600; }
 .path { display: inline-flex; min-inline-size: 0; gap: .5rem; align-items: baseline; text-align: start; }
 .path code { min-inline-size: 0; }
-.method { font: 600 .8em var(--en-font-family-mono); border: 1px solid var(--en-color-border-control); padding: .15em .35em; border-radius: 4px; }
+.method { flex: none; white-space: nowrap; font: 600 .8em var(--en-font-family-mono); border: 1px solid var(--en-color-border-control); padding: .15em .35em; border-radius: 4px; }
 .metadata { display: grid; grid-template-columns: minmax(6rem, 10rem) minmax(0, 1fr); gap: .35rem 1rem; }
 dt { font-weight: 600; }
 dd { margin: 0; }
@@ -85,3 +85,10 @@ pre { white-space: pre-wrap; }
   .workbench { grid-template-columns: minmax(0, 1fr); }
   .operations-list { max-block-size: 14rem; overflow: auto; padding: .25rem; }
 }
+
+
+/* Keep the operation identity and its next step readable in the inventory. */
+.operation-row .path { max-inline-size: 100%; }
+.row-status { color: var(--en-color-text-secondary); font-size: .875rem; font-weight: 400; }
+.plan-summary { margin: .375rem 0 0; color: var(--en-color-text-secondary); }
+.case-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
