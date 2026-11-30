@@ -1,0 +1,814 @@
+"use strict";
+
+const view = document.querySelector("#view");
+const message = document.querySelector("#message");
+const session = document.querySelector('meta[name="endnext-session"]').content;
+const state = {project: null, cases: {}, runs: [], tab: "Operations", operation: "", filter: "", run: "", selected: new Set(), review: null};
+const tabs = ["Operations", "Runs", "Resilience", "Project settings"];
+let fieldIndex = 0;
+let poll = 0;
+let pageEpoch = 0;
+
+function node(tag, attrs = {}, ...children) {
+  const element = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value == null || value === false) continue;
+    if (key.startsWith("on")) element.addEventListener(key.slice(2), value);
+    else element.setAttribute(key, value === true ? "" : String(value));
+  }
+  for (const child of children.flat(Infinity)) {
+    if (child != null) element.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return element;
+}
+
+const button = (text, onclick, attrs = {}) => node("button", {type: "button", onclick, ...attrs}, text);
+const code = (text) => node("code", {}, text);
+const heading = (text, tag = "h2") => node(tag, {}, text);
+const hint = (text) => node("p", {class: "quiet"}, text);
+const replace = (target, ...items) => target.replaceChildren(...items.flat(Infinity).filter(item => item != null));
+const caption = (text) => text ? text.replaceAll("_", " ") : "";
+const option = (value, text, selected) => node("option", {value, selected: value === selected}, text);
+const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+async function api(action, payload = {}) {
+  const response = await fetch(`/api/${action}`, {
+    method: "POST",
+    headers: {"Content-Type": "application/json", "X-EndNext-Session": session},
+    body: JSON.stringify(payload),
+    cache: "no-store"
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error);
+  return result;
+}
+
+function projectApi(action, payload = {}) {
+  return api(action, {project: state.project.id, ...payload});
+}
+
+async function work(control, pending, fn) {
+  if (control?.disabled) return;
+  if (control) control.disabled = true;
+  message.textContent = pending;
+  try {
+    await fn();
+    if (message.textContent === pending) message.textContent = "";
+  } catch (error) {
+    message.textContent = error instanceof Error ? error.message : "Try the action again.";
+  } finally {
+    if (control) control.disabled = false;
+  }
+}
+
+function field(label, tag, attrs = {}, children = []) {
+  const id = `field-${++fieldIndex}`;
+  const control = node(tag, {id, ...attrs}, children);
+  return [node("div", {class: "field"}, node("label", {for: id}, label), control), control];
+}
+
+function form(action, ...body) {
+  const submit = node("button", {class: "primary", type: "submit"}, action.label);
+  return node("form", {onsubmit: event => {
+    event.preventDefault();
+    work(submit, action.pending ?? "Saving…", action.run);
+  }}, body, submit);
+}
+
+function fileField(label, accept) {
+  return field(label, "input", {type: "file", accept});
+}
+
+async function read(file, limit = 1048576) {
+  if (!file) throw new Error("Choose a file.");
+  if (file.size > limit) throw new Error(`Choose a file under ${limit / 1048576} MiB.`);
+  return file.text();
+}
+
+function checkbox(label, attrs = {}) {
+  const id = `field-${++fieldIndex}`;
+  const input = node("input", {type: "checkbox", id, ...attrs});
+  return [node("div", {class: "check"}, input, node("label", {for: id}, label)), input];
+}
+
+function download({text, name, type}) {
+  const url = URL.createObjectURL(new Blob([text], {type}));
+  const anchor = node("a", {href: url, download: name});
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+function pathLabel(operation) {
+  return node("span", {class: "path"}, node("span", {class: "method"}, operation.method), " ", code(operation.path_template));
+}
+
+function go(project, tab = "Operations", run = "") {
+  const parts = project ? [project, String(tabs.indexOf(tab)), run].filter(Boolean) : [];
+  location.hash = parts.join("/");
+}
+
+function focusHeading(selector = "#view h1") {
+  const target = document.querySelector(selector);
+  if (!target) return;
+  target.tabIndex = -1;
+  target.focus();
+}
+
+async function home() {
+  const projects = await api("projects");
+  const [addressField, address] = field("Local service URL", "input", {type: "url", required: true, placeholder: "http://127.0.0.1:8000/docs", autocomplete: "off", spellcheck: "false"});
+  const connect = form({label: "Connect API", pending: "Finding and checking the OpenAPI contract…", async run() {
+    const project = await api("connect", {address: address.value});
+    go(project.id);
+  }}, addressField);
+  const [schemaField, schema] = field("OpenAPI schema URL", "input", {type: "url", required: true, autocomplete: "off", spellcheck: "false"});
+  const [uploadField, upload] = fileField("OpenAPI file", ".json,.yaml,.yml");
+  const recovery = node("details", {}, node("summary", {}, "Use a schema URL or import a file"),
+    form({label: "Connect schema", pending: "Checking the OpenAPI contract…", async run() {
+      go((await api("connect", {address: schema.value, schema_only: true})).id);
+    }}, schemaField),
+    form({label: "Import OpenAPI", async run() {
+      const file = upload.files[0];
+      go((await api("connect", {document: await read(file), extension: /\.ya?ml$/i.test(file.name) ? "yaml" : "json"})).id);
+    }}, uploadField)
+  );
+  const recent = projects.length ? node("section", {class: "projects", "aria-labelledby": "recent-title"},
+    node("h2", {id: "recent-title"}, "Recent projects"),
+    projects.map(item => node("article", {class: "project-row"},
+      node("div", {}, node("h3", {}, node("a", {href: `#${item.id}/0`}, item.title)), item.origin ? code(item.origin) : "Offline project"),
+      item.recent ? node("div", {class: "recent-run"}, hint(`${item.recent.state} · ${item.recent.scope}`),
+        button("Run again", () => {
+          state.repeat = item.recent;
+          go(item.id);
+        }), button("Latest run", () => go(item.id, "Runs", item.recent.id))) : null
+    ))
+  ) : null;
+  view.replaceChildren(node("div", {class: "home"}, recent, node("section", {class: "connect", "aria-labelledby": "connect-title"},
+    node("h1", {id: "connect-title"}, "Connect an API"), connect, recovery
+  )));
+}
+
+function activeRun() {
+  return state.runs.find(run => ["running", "cancelling"].includes(run.state));
+}
+
+function projectHeader() {
+  return node("header", {class: "project-header"},
+    node("a", {href: "#"}, "Projects"),
+    heading(state.project.title, "h1"),
+    node("div", {class: "project-meta"}, code(state.project.origin || "Offline project"),
+      node("span", {}, `OpenAPI ${state.project.openapi}`), state.project.version ? node("span", {}, `Contract ${state.project.version}`) : null),
+    node("nav", {"aria-label": "Project", class: "tabs"}, tabs.map(tab =>
+      node("a", {href: `#${state.project.id}/${tabs.indexOf(tab)}`, "aria-current": tab === state.tab ? "page" : null}, tab)))
+  );
+}
+
+function currentCases() {
+  return Object.values(state.cases).filter(item => item.operation === state.operation);
+}
+
+function prerequisite(item, operation) {
+  if (item.source === "fixture") return item.fixture ? "Imported response" : "Fixture missing";
+  if (item.auth_profile && !state.sessionProfiles.includes(item.auth_profile)) return "Session credential required";
+  const missing = operation.parameters.filter(parameter => parameter.required && !String(
+    item[`${parameter.location}_parameters`]?.[parameter.name] ?? "").length);
+  if (missing.length) return `Needs ${missing.map(parameter => parameter.name).join(", ")}`;
+  if (!item.expected_status && !item.auth_profile) return "Choose expected status";
+  return "Ready for review";
+}
+
+function renderOperations() {
+  const [searchField, search] = field("Filter operations", "input", {type: "search", value: state.filter});
+  const list = node("div", {class: "operations-list"});
+  const detail = node("div", {class: "operation-detail"});
+  function showList() {
+    const query = state.filter.trim().toLowerCase();
+    list.replaceChildren(...state.project.operations.filter(item => item.key.toLowerCase().includes(query)).map(item =>
+      button(pathLabel(item.operation), () => {
+        state.operation = item.key;
+        for (const row of list.children) row.removeAttribute("aria-current");
+        const selected = [...list.children].find(row => row.dataset.key === state.operation);
+        selected?.setAttribute("aria-current", "true");
+        showDetail();
+      }, {class: "operation-row", "data-key": item.key, "aria-current": item.key === state.operation ? "true" : null})
+    ));
+    if (!list.children.length) list.append(hint("No matching operations."));
+  }
+  function showDetail() {
+    const item = state.project.operations.find(entry => entry.key === state.operation);
+    if (!item) return detail.replaceChildren(hint("Choose an operation to see its cases and evidence."));
+    const evidence = state.lastEvidence?.model?.results?.filter(entry =>
+      `${entry.case.operation.method} ${entry.case.operation.path_template}` === item.key) ?? [];
+    const missingEvidence = evidence.length === 0 || evidence.every(entry => ["SKIPPED", "ERROR", "INCONCLUSIVE"].includes(entry.assertion.verdict));
+    replace(detail,
+      node("h2", {}, pathLabel(item.operation)),
+      node("dl", {class: "metadata"}, node("dt", {}, "Declared responses"),
+        node("dd", {}, Object.entries(item.response_media_types).map(([status, types]) => node("div", {}, code(status), " ", types.join(", ")))),
+        node("dt", {}, "Declared security"), node("dd", {}, code(JSON.stringify(item.declared_security ?? state.project.security ?? [])))),
+      node("div", {class: "junction"},
+        node("section", {class: "contract-side"},
+          heading("Cases", "h3"),
+          currentCases().map(entry => {
+            const [select] = checkbox(`Select ${entry.name}`, {checked: state.selected.has(entry.name), onchange: event => {
+              if (event.currentTarget.checked) state.selected.add(entry.name);
+              else state.selected.delete(entry.name);
+              selectionCount.textContent = `${state.selected.size} selected`;
+            }});
+            return node("article", {class: "case-row"}, select, hint(prerequisite(entry, item)),
+              button("Edit case", () => caseEditor(item, entry, detail, showDetail)),
+              button("Review this case", event => preparePlan(entry.source === "http" ? "scan" : "suite",
+                document.querySelector("#plan-display"), event.currentTarget, [entry.name])),
+              entry.source === "fixture" && entry.fixture ? button("Check attached response", event => work(event.currentTarget, "Checking fixture…", async () => {
+                const run = await projectApi("run", {kind: "check", cases: [entry.name]});
+                go(state.project.id, "Runs", run.id);
+              })) : null);
+          }),
+          node("div", {class: "actions"}, button("Add live case", () => caseEditor(item, {source: "http"}, detail, showDetail), {disabled: !state.project.origin || item.operation.method !== "GET"}),
+            button("Add offline case", () => caseEditor(item, {source: "fixture"}, detail, showDetail)))),
+        node("section", {class: "evidence-side"},
+          heading("Latest evidence", "h3"),
+          missingEvidence ? hint("This operation still needs verification evidence.") : null,
+          evidence.length ? evidence.map(entry => assertionRow(entry.assertion)) : null)
+      )
+    );
+  }
+  search.addEventListener("input", () => { state.filter = search.value; showList(); });
+  const selectionCount = node("span", {class: "quiet"}, `${state.selected.size} selected`);
+  const request = state.repeat;
+  const empty = node("div", {id: "plan-display", tabindex: "-1"});
+  const runBar = node("div", {class: "run-bar"},
+    node("div", {}, node("strong", {}, "Execution environment"), node("div", {}, code(state.project.origin ? state.project.origin + state.project.prefix : "Offline fixtures"))),
+    selectionCount,
+    state.project.origin ? button("Review live run", event => preparePlan("scan", empty, event.currentTarget), {class: "primary"}) : null,
+    button("Review offline suite", event => preparePlan("suite", empty, event.currentTarget), {class: !state.project.origin ? "primary" : null}),
+    activeRun() ? button("View active run", () => go(state.project.id, "Runs", activeRun().id)) : null);
+  if (state.project.review_digest) runBar.prepend(hint("The contract changed. Review saved cases in this revision before running."));
+  showList();
+  showDetail();
+  if (request) {
+    state.repeat = null;
+    setTimeout(() => preparePlan(request.kind === "suite" ? "suite" : "scan", empty, null), 0);
+  }
+  return node("section", {}, runBar, empty,
+    node("div", {class: "workbench"}, node("aside", {class: "inventory", "aria-label": "Operation inventory"}, searchField,
+      hint(`${state.project.operations.length} operations`), list), detail));
+}
+
+async function preparePlan(kind, display, control, names = [...state.selected]) {
+  await work(control, "Checking selection and budget…", async () => {
+    const requested = kind === "suite" ? names.filter(name => state.cases[name]?.source === "fixture") : names;
+    const plan = await projectApi("plan", {cases: requested, kind});
+    if (!display.isConnected) return;
+    const target = state.project.origin + state.project.prefix;
+    const [authorization, approved] = checkbox(`I authorize the listed GET requests to ${target}`, {required: true});
+
+    const [proxyField, useProxy] = checkbox("Associate this request with the running resilience proxy");
+    const proxy = kind === "scan" && plan.requests_planned === 1 ? await projectApi("resilience/proxy-status").catch(() => null) : null;
+    const formNode = form({label: kind === "scan" ? "Run selected cases" : "Run offline suite", pending: "Starting run…", async run() {
+      const run = await projectApi("run", {kind, cases: requested, authorized: kind === "scan" && approved.checked, use_proxy: useProxy.checked, ticket: plan.ticket});
+      go(state.project.id, "Runs", run.id);
+    }},
+    hint(`${plan.cases_planned} planned · ${plan.cases_skipped} skipped · ${plan.requests_planned}/${plan.request_budget} requests`),
+    kind === "scan" ? authorization : null,
+    proxy?.running && proxy.events.some(event => event.event === "ready") ? proxyField : null,
+    node("ul", {class: "plain-list"}, plan.operations.flatMap(entry => entry.cases.map(item => {
+      const configured = state.cases[item.name];
+      const request = configured.source === "http" ? entry.operation.path_template.replace(/\{([^{}]+)\}/g, (_, name) => configured.path_parameters?.[name] ?? `{${name}}`) : "";
+      const query = new URLSearchParams(configured.query_parameters || {}).toString();
+      return node("li", {}, pathLabel(entry.operation), " · ", code(item.name), " · ", item.reason ? caption(item.reason) : item.state,
+        configured.expected_status ? node("div", {}, `Expected HTTP ${configured.expected_status}`) : null,
+        configured.auth_profile ? node("div", {}, `Profile ${configured.auth_profile} expects ${configured.expected_access}`) : null,
+        item.candidate_rules.length ? node("details", {}, node("summary", {}, "Candidate checks"),
+          node("ul", {}, item.candidate_rules.map(rule => node("li", {}, code(rule.rule), " · ", rule.condition)))) : null,
+        request && item.state === "PLANNED" ? node("div", {}, code(request + (query ? `?${query}` : ""))) : null);
+    }))));
+    display.replaceChildren(node("section", {class: "panel"}, heading(kind === "scan" ? "Review live run" : "Review offline suite"), formNode));
+    display.focus();
+  });
+}
+
+function caseEditor(operation, entry, detail, done) {
+  const editing = Boolean(entry.name);
+  const [nameField, name] = field("Case name", "input", {required: true, value: entry.name, readOnly: editing || null, pattern: "[a-zA-Z0-9][a-zA-Z0-9_.\\-]{0,127}"});
+  if (editing) name.readOnly = true;
+  const source = entry.source;
+  const parameterFields = operation.parameters.map(parameter => {
+    const previous = entry[`${parameter.location}_parameters`]?.[parameter.name];
+    const [container, input] = field(`${parameter.name} (${parameter.location}${parameter.required ? ", required" : ""})`, "input",
+      {value: previous ?? parameter.example ?? "", autocomplete: "off"});
+    if (previous == null && parameter.example != null) container.append(hint("Contract example. Confirm it works with your service."));
+    return {container, input, parameter};
+  });
+  const [statusField, status] = field(source === "http" ? "Expected HTTP status" : "Override expected HTTP status", "input", {type: "number", min: 100, max: 599, value: entry.expected_status});
+  const [profileField, profile] = field("Access profile", "select", {}, [
+    option("", "Anonymous", entry.auth_profile), ...state.project.profiles.map(value => option(value, value, entry.auth_profile))
+  ]);
+  const [accessField, access] = field("Expected access", "select", {}, [option("allow", "Allow", entry.expected_access), option("deny", "Deny", entry.expected_access)]);
+  const [importField, upload] = fileField("Import response fixture", ".json");
+  const [bodyField, body] = field("Observed JSON body", "textarea", {rows: 5});
+  const [observedField, observed] = field("Observed HTTP status", "input", {type: "number", min: 100, max: 599});
+  const [mediaField, media] = field("Observed media type", "input", {value: "application/json"});
+  const [stateField, bodyState] = field("Body state", "select", {}, ["complete", "absent", "invalid", "truncated"].map(value => option(value,value,"complete")));
+  const [anonymousField, anonymous] = checkbox("Request was anonymous");
+  const [expectedAccessField, expectedAccess] = field("Expected access", "select", {}, [option("", "Unspecified", ""), option("allow","Allow",""), option("deny","Deny","")]);
+  const [cacheField, cache] = field("Observed Cache-Control", "input");
+  const [cacheExpectedField, cacheExpected] = field("Expected cache directive", "input");
+  const setProfile = () => { accessField.hidden = !profile.value; statusField.hidden = Boolean(profile.value); };
+  profile.addEventListener("change", setProfile);
+  if (source === "http") setProfile();
+  const editor = form({label: "Save case", async run() {
+    const caseData = {name: name.value, operation: operation.key, source};
+    if (status.value && (source !== "http" || !profile.value)) caseData.expected_status = Number(status.value);
+    const parameters = {path: {}, query: {}};
+    for (const {parameter, input} of parameterFields) if (input.value !== "") parameters[parameter.location][parameter.name] = input.value;
+    let observation;
+    if (source === "http") {
+      caseData.path_parameters = parameters.path;
+      caseData.query_parameters = parameters.query;
+      if (profile.value) Object.assign(caseData, {auth_profile: profile.value, expected_access: access.value});
+    } else if (upload.files[0]) {
+      observation = JSON.parse(await read(upload.files[0]));
+    } else if (observed.value) {
+      observation = {case: caseData.name, method: operation.operation.method, path_template: operation.operation.path_template, path_parameters: parameters.path,
+        status: Number(observed.value), media_type: media.value || null, body_state: bodyState.value, identity: anonymous.checked ? "anonymous" : "authenticated"};
+      if (bodyState.value === "complete") observation.body = JSON.parse(body.value || "null");
+      if (expectedAccess.value) observation.expected_access = expectedAccess.value === "allow";
+      if (cache.value) observation.headers = {"Cache-Control": cache.value};
+      if (cacheExpected.value) Object.assign(observation, {sensitive: true, expected_cache_directive: cacheExpected.value});
+    } else if (entry.fixture) caseData.fixture = entry.fixture;
+    state.cases = await projectApi("case", {case: caseData, ...(observation ? {observation} : {})});
+    state.selected.add(caseData.name);
+    document.querySelector(".run-bar .quiet").textContent = `${state.selected.size} selected`;
+    done();
+    detail.querySelector(".case-row button")?.focus();
+  }}, nameField, statusField,
+    source === "http" ? [
+      hint("Approve this case’s concrete target and expected status before running it."),
+      parameterFields.map(item => item.container), profileField, accessField
+    ] : [
+      importField,
+      node("details", {}, node("summary", {}, "Enter a response"), observedField, mediaField, stateField, bodyField,
+        ...parameterFields.filter(item => item.parameter.location === "path").map(item => item.container),
+        anonymousField, expectedAccessField, cacheField, cacheExpectedField),
+      hint("Saved fixtures include the body and may contain sensitive data. Attach only data you want in this project.")
+    ]);
+  detail.replaceChildren(node("h2", {}, pathLabel(operation.operation)), heading(editing ? "Edit case" : "Add case", "h3"), editor,
+    button("Back to cases", () => {done(); detail.querySelector(".case-row button")?.focus();}));
+  name.focus();
+}
+
+function assertionRow(assertion, origin) {
+  return node("article", {class: "assertion"},
+    node("div", {class: "assertion-title"}, node("strong", {"data-verdict": assertion.verdict}, assertion.verdict), code(assertion.rule)),
+    origin ? hint(caption(origin)) : null,
+    assertion.field ? node("div", {class: "field-path"}, code(assertion.field)) : null,
+    node("dl", {class: "junction values"},
+      node("div", {class: "contract-side"}, node("dt", {}, "Expected"), node("dd", {}, assertion.expectation || "—")),
+      node("div", {class: "evidence-side"}, node("dt", {}, "Observed"), node("dd", {}, assertion.observed_type ? code(assertion.observed_type) : assertion.reason))),
+    assertion.observed_type ? hint(assertion.reason) : null);
+}
+
+function reviewCase(run, item, result) {
+  const raw = result.casesByName.get(item.name);
+  return node("details", {class: "evidence-case", open: item.assertions.some(assertion => assertion.verdict === "FAIL")},
+    node("summary", {}, pathLabel(item.operation), " · ", code(item.name), raw?.state ? ` · ${raw.state}` : "", raw?.reason && ["SKIPPED", "ERROR", "INCONCLUSIVE"].includes(raw.state) ? ` · ${caption(raw.reason)}` : ""),
+    hint(caption(item.source) + (raw?.reason ? ` · ${caption(raw.reason)}` : "")),
+    state.project.operations.some(entry => entry.key === `${item.operation.method} ${item.operation.path_template}`) ? button("Open operation", () => {
+      state.operation = `${item.operation.method} ${item.operation.path_template}`;
+      state.restoreOperation = true;
+      go(state.project.id, "Operations");
+    }) : null,
+    state.cases[item.name] ? button("Review single-case rerun", () => {
+      const display = document.querySelector("#single-plan");
+      preparePlan(state.cases[item.name].source === "http" ? "scan" : "suite", display, null, [item.name]);
+    }) : null,
+    item.assertions.map(assertion => assertionRow(assertion)));
+}
+
+async function loadReview(run, target) {
+  await work(null, "Reading saved evidence…", async () => {
+    const result = await projectApi("review", {run: run.id});
+    if (!target.isConnected) return;
+    const report = result.model.current;
+    const coverage = report.coverage?.operations;
+    const projectOperations = state.project.operations.length;
+    const raw = result.raw;
+    result.casesByName = new Map((raw.cases ?? []).map(entry => [entry.case, entry]));
+    const checkedOperations = new Set(report.cases.filter(item => item.assertions.some(assertion =>
+      ["PASS", "FAIL", "WARN"].includes(assertion.verdict))).map(item => `${item.operation.method} ${item.operation.path_template}`));
+    const comparison = result.model.comparison;
+    const changes = comparison?.changes ?? [];
+    const [exportField, exportType] = field("Export format", "select", {}, [
+      ["evidence", "Evidence JSON"], ["html", "Standalone HTML"], ["text", "Report text"], ["markdown", "Report Markdown"],
+      ...(comparison ? [["diff_json", "Comparison JSON"], ["diff_text", "Comparison text"], ["summary", "Comparison summary"]] : []),
+      ...(result.observed ? [["observation", "Client observation JSON"]] : [])
+    ].map(([value,label]) => option(value,label,"evidence")));
+    const [filterField, filter] = field("Filter evidence", "input", {type: "search"});
+    const items = node("div");
+    function renderItems() {
+      const input = filter.value.toLowerCase().trim();
+      const matches = report.cases.filter(item => !input || JSON.stringify(item).toLowerCase().includes(input));
+      items.replaceChildren(...matches.map(item => reviewCase(run, item, result)));
+      if (!matches.length) items.append(hint("No matching evidence."));
+    }
+    filter.addEventListener("input", renderItems);
+    renderItems();
+    const rawCases = raw.cases ?? [];
+    const states = Object.entries(report.counts).map(([verdict,count]) => node("span", {"data-verdict": verdict}, `${verdict} ${count}`));
+    replace(target,
+      node("div", {class: "totals"}, states),
+      hint(`${checkedOperations.size}/${projectOperations} project operations with executed assertions in this run · ${rawCases.filter(item => item.state === "SKIPPED").length} cases skipped`),
+      coverage ? hint(`${coverage.filter(item => item.incomplete).length}/${coverage.filter(item => item.selected).length} selected operations incomplete`) :
+        raw.schema_version === "1" ? hint("This v1 report has no operation coverage.") : null,
+      raw.requests_attempted != null ? hint(`${raw.requests_sent} sent · ${raw.requests_attempted}/${raw.request_budget} attempts`) : null,
+      comparison ? node("section", {class: "panel"}, heading("Baseline comparison", "h3"),
+        hint(`${comparison.diff.compared_checks} comparable checks · ${comparison.diff.counts.unverified} unverified`),
+        changes.length ? changes.map(entry => {
+          const assertion = entry.current?.assertion ?? entry.baseline?.assertion;
+          const fingerprint = entry.change.current?.fingerprint;
+          return node("details", {class: "change", open: entry.change.kind === "new_failure"}, node("summary", {},
+            caption(entry.change.kind), " · ", code(entry.change.check.path_template), assertion?.field ? [" · ", code(assertion.field)] : null),
+            entry.change.exception ? hint(`Exception ${entry.change.exception.status} until ${entry.change.exception.expires_on}. ${entry.change.exception.reason}`) : null,
+            assertion ? assertionRow(assertion, entry.current?.case.source ?? entry.baseline?.case.source) : null,
+            state.cases[entry.change.check.case] ? button("Review single-case rerun", () => preparePlan(state.cases[entry.change.check.case].source === "http" ? "scan" : "suite",
+              document.querySelector("#single-plan"), null, [entry.change.check.case])) : null,
+            fingerprint ? exceptionEditor(fingerprint, run, target) : null);
+        }) : hint("No changes across the comparable checks.")) : hint("Choose a baseline to compare this run."),
+      node("div", {id: "single-plan", tabindex: "-1"}),
+      node("section", {}, heading("Case evidence", "h3"), filterField, items),
+      form({label: "Download export", async run() {
+        download(await projectApi("export", {run: state.run, format: exportType.value}));
+      }}, exportField));
+  });
+}
+
+function exceptionEditor(fingerprint, selectedRun, target) {
+  const [reasonField, reason] = field("Exception reason", "input", {required: true, maxlength: 300});
+  const [dateField, expiry] = field("Expiration date", "input", {type: "date", required: true});
+  return node("details", {}, node("summary", {}, "Record an exception"),
+    form({label: "Save exception", async run() {
+      await projectApi("exception", {fingerprint, reason: reason.value, expires_on: expiry.value});
+      await loadReview(selectedRun, target);
+    }}, reasonField, dateField));
+
+}
+
+function runsView() {
+  const current = state.runs.find(run => run.id === state.run) ?? state.runs[0];
+  if (current) state.run = current.id;
+  const detail = node("div", {class: "operation-detail"});
+  const [reportField, reportFile] = fileField("Saved evidence report", ".json");
+  if (current) {
+    const result = node("div");
+    const terminal = !["running", "cancelling"].includes(current.state);
+    detail.append(node("div", {class: "run-summary"}, heading("Run evidence"), hint(`${current.started} · ${current.state} · ${current.scope}`),
+      current.environment ? node("p", {}, code(current.environment)) : null,
+      current.error ? hint(current.error) : null,
+      current.state !== "complete" && terminal ? hint("This run is partial. Evidence covers only cases recorded before it stopped.") : null,
+      current.state === "running" ? button("Cancel run", event => work(event.currentTarget, "Cancelling…", async () => {
+        await projectApi("cancel", {run: current.id});
+        await refreshRuns();
+      })) : null,
+      terminal && current.state !== "error" ? button(state.project.baseline === current.id ? "Remove baseline" : "Use as baseline", event =>
+        work(event.currentTarget, "Saving baseline…", async () => {
+          const id = state.project.baseline === current.id ? "" : current.id;
+          await projectApi("settings", {baseline: id});
+          state.project.baseline = id;
+          render();
+          focusHeading(".operation-detail h2");
+        })) : null,
+      result));
+    if (terminal && current.state !== "error") setTimeout(() => loadReview(current, result), 0);
+    else if (!terminal) result.append(hint("The run continues if you reload this page."));
+  } else detail.append(heading("Run evidence"), hint("Run a case or import a saved evidence report."));
+  return node("div", {class: "workbench"},
+    node("aside", {class: "inventory", "aria-label": "Run history"}, heading("History"),
+      state.runs.map(run => node("a", {class: "operation-row", href: `#${state.project.id}/1/${run.id}`, "aria-current": run.id === state.run ? "page" : null},
+        code(run.started), node("span", {}, `${run.state} · ${run.scope}${run.id === state.project.baseline ? " · Baseline" : ""}`))),
+      node("details", {}, node("summary", {}, "Import evidence"), form({label: "Import report", async run() {
+        const result = await projectApi("import-report", {document: await read(reportFile.files[0])});
+        go(state.project.id, "Runs", result.id);
+      }}, reportField))),
+    detail);
+}
+
+function settingsView() {
+  const [prefixField, prefix] = field("Authorized path prefix", "input", {value: state.project.prefix, required: true});
+  const [budgetField, budget] = field("Request budget", "input", {type: "number", min: 0, max: 20, value: state.project.budget, required: true});
+  const [profileField, profile] = field("Profile name", "input", {required: true, autocomplete: "off"});
+  const [credentialField, credential] = field("Bearer credential for this session", "input", {type: "password", autocomplete: "off", maxlength: 4096});
+  const [policyField, policy] = fileField("Exception policy", ".toml");
+  const [contractField, contract] = fileField("Updated OpenAPI file", ".json,.yaml,.yml");
+  const refresh = async () => {
+    const data = state.project.schema_url ? {} : {
+      document: await read(contract.files[0]), extension: /\.ya?ml$/i.test(contract.files[0].name) ? "yaml" : "json"
+    };
+    await projectApi("refresh", data);
+    await loadPage();
+    message.textContent = "Contract refreshed.";
+  };
+  return node("div", {class: "settings-grid"},
+    offlineTools(),
+    node("section", {class: "panel"}, heading("Contract"), state.project.schema_url ? code(state.project.schema_url) : hint("Offline contract"),
+      state.project.schema_url ? button("Refresh contract", event => work(event.currentTarget, "Refreshing contract…", refresh)) :
+        form({label: "Replace contract", run: refresh}, contractField),
+      state.project.review_digest ? button("Acknowledge contract change", event => work(event.currentTarget, "Saving review…", async () => {
+        await projectApi("settings", {acknowledge: true});
+        await loadPage();
+      })) : null),
+    state.project.origin ? node("section", {class: "panel"}, heading("Execution scope"),
+      form({label: "Save scope", async run() {
+        await projectApi("settings", {prefix: prefix.value, budget: Number(budget.value)});
+        await loadPage();
+        message.textContent = "Execution scope saved.";
+      }}, prefixField, budgetField)) : null,
+    state.project.origin ? node("section", {class: "panel"}, heading("Access profiles"),
+      hint(state.project.profiles.length ? state.project.profiles.join(", ") : "No access profiles configured."),
+      hint("Credentials stay in this session. Save an empty credential to clear the profile’s current credential."),
+      form({label: "Save profile", async run() {
+        const secret = credential.value;
+        credential.value = "";
+        await projectApi("settings", {profile: profile.value, credential: secret});
+        await loadPage();
+        message.textContent = "Profile saved.";
+      }}, profileField, credentialField)) : null,
+    node("section", {class: "panel"}, heading("Finding exceptions"), hint("Record an exception from an individual baseline finding, or import an existing policy."),
+      form({label: "Import exceptions", async run() {
+        await projectApi("settings", {exceptions: await read(policy.files[0])});
+        message.textContent = "Exception policy saved.";
+      }}, policyField)));
+}
+
+function render() {
+  const content = state.tab === "Operations" ? renderOperations() :
+    state.tab === "Runs" ? runsView() : state.tab === "Project settings" ? settingsView() : resilienceView();
+  view.replaceChildren(projectHeader(), content);
+}
+
+async function refreshRuns() {
+  if (!state.project) return;
+  const identifier = state.project.id;
+  const runs = await projectApi("history");
+  if (state.project?.id !== identifier) return;
+  const previous = state.runs.find(run => run.id === state.run);
+  state.runs = runs;
+  const current = state.runs.find(run => run.id === state.run);
+  if (state.tab === "Runs" && previous?.state !== current?.state) render();
+  schedule();
+}
+
+function schedule() {
+  clearTimeout(poll);
+  if (activeRun()) poll = setTimeout(() => refreshRuns().catch(() => schedule()), 600);
+}
+
+async function loadPage(focus = false) {
+  const epoch = ++pageEpoch;
+  clearTimeout(poll);
+  const [id, tab, run] = location.hash.slice(1).split("/");
+  if (!id) {
+    state.project = null;
+    await home();
+    if (focus && epoch === pageEpoch) focusHeading();
+    return;
+  }
+  const data = await api("project", {project: id});
+  if (epoch !== pageEpoch) return;
+  if (state.project?.id !== id) {
+    state.operation = data.project.operations[0]?.key ?? "";
+    state.filter = "";
+    state.selected = new Set(state.repeat?.cases?.filter(name => data.cases[name]) ?? Object.keys(data.cases).filter(name => data.cases[name].enabled !== false).slice(0, 256));
+    state.lastEvidence = null;
+  }
+  if (state.project?.id === id) {
+    for (const name of Object.keys(data.cases)) if (!Object.hasOwn(state.cases, name) && data.cases[name].enabled !== false) state.selected.add(name);
+    for (const name of state.selected) if (!Object.hasOwn(data.cases, name)) state.selected.delete(name);
+  }
+  state.tab = tabs[Number(tab)] ?? tabs[0];
+  state.project = data.project;
+  state.cases = data.cases;
+  state.sessionProfiles = data.session_profiles;
+  state.runs = data.runs;
+  state.run = run ?? "";
+  render();
+  if (focus) {
+    if (state.restoreOperation) {
+      state.restoreOperation = false;
+      const row = [...view.querySelectorAll("[data-key]")].find(item => item.dataset.key === state.operation);
+      if (row) row.focus();
+      else focusHeading(".operation-detail h2");
+    } else focusHeading();
+  }
+  schedule();
+  if (state.tab === "Operations") {
+    const latest = state.runs.find(entry => entry.state === "complete");
+    if (latest) {
+      try {
+        const result = await projectApi("review", {run: latest.id});
+        if (epoch === pageEpoch) {
+          state.lastEvidence = result;
+          // Preserve the currently focused operation and filter on background evidence load.
+          const active = document.activeElement;
+          const key = active?.dataset.key;
+          if (!view.contains(active) || key) {
+            if (view.querySelector("form")) return;
+            render();
+            if (key) [...view.querySelectorAll("[data-key]")].find(item => item.dataset.key === key)?.focus();
+          }
+        }
+      } catch {
+        // Opening a project remains possible when its latest evidence cannot be read.
+      }
+    }
+  }
+}
+
+function offlineTools() {
+  const [captureField, capture] = fileField("Captured response", ".json");
+  const [permission, consent] = checkbox("Save this response body and its provenance in the project", {required: true});
+  const [planField, plan] = fileField("Offline bundle or existing suite plan", ".json,.toml");
+  const [fixturesField, fixtures] = field("Matching fixture files", "input", {type: "file", accept: ".json", multiple: true});
+  return node("section", {class: "panel"}, heading("Offline cases and captures"),
+    form({label: "Attach captured response", async run() {
+      await projectApi("capture", {document: await read(capture.files[0]), consent: consent.checked});
+      await loadPage();
+      message.textContent = "Captured response attached to its operation.";
+    }}, captureField, permission),
+    form({label: "Import offline suite", async run() {
+      const source = plan.files[0];
+      if (!source) throw new Error("Choose a suite plan or bundle.");
+      const files = {};
+      if (fixtures.files.length > 16) throw new Error("Choose at most 16 fixture files.");
+      for (const file of fixtures.files) {
+        if (Object.hasOwn(files, file.name)) throw new Error("Choose fixtures with distinct file names.");
+        Object.defineProperty(files, file.name, {value: JSON.parse(await read(file)), enumerable: true});
+      }
+      const result = await projectApi("offline-import", source.name.endsWith(".toml")
+        ? {document: await read(source), format: "toml", files}
+        : {bundle: JSON.parse(await read(source, 20 * 1048576)), format: "json"});
+      await loadPage();
+      message.textContent = `${result.imported} offline cases imported. Missing fixtures stay visible.`;
+    }}, planField, fixturesField),
+    button("Export offline bundle", event => work(event.currentTarget, "Preparing offline bundle…", async () => {
+      download(await projectApi("offline-export"));
+    })));
+}
+
+function resilienceView() {
+  const stored = state.project.scenarios;
+  let scenario = state.scenarioProject === state.project.id ? state.scenario : null;
+  let assessment = "";
+  let proxyTimer;
+  const projectId = state.project.id;
+  const result = node("div", {class: "tool-result"});
+  const preview = node("div");
+  const connection = node("div");
+  const scenarioFields = {};
+  for (const [key, title, attrs] of [
+    ["name", "Scenario name", {value: "dependency-retry", required: true}],
+    ["expected_status", "Expected final status", {type: "number", min: 200, max: 299, value: 200, required: true}],
+    ["min_attempts", "Minimum attempts", {type: "number", min: 1, max: 20, value: 3, required: true}],
+    ["max_attempts", "Maximum attempts", {type: "number", min: 1, max: 20, value: 3, required: true}],
+    ["recovery_budget_ms", "Recovery budget in milliseconds", {type: "number", min: 0, max: 60000, value: 2000, required: true}],
+  ]) scenarioFields[key] = field(title, "input", attrs);
+  const [seedField, seed] = field("Seed for alternatives", "input", {inputmode: "numeric", pattern: "[0-9]{1,19}", autocomplete: "off"});
+  const [importField, input] = fileField("Existing scenario or template", ".toml");
+  const steps = node("ol");
+  function optionRow(outcome, delay, enclosing) {
+    const [outcomeField, outcomeControl] = field("Outcome", "input", {value: outcome, required: true, placeholder: "503, timeout, disconnect or forward"});
+    const [delayField, delayControl] = field("Delay in milliseconds", "input", {type: "number", min: 0, max: 5000, value: delay, required: true});
+    const row = node("div", {class: "actions"}, outcomeField, delayField,
+      button("Remove outcome", () => { if (enclosing.children.length > 1) row.remove(); }));
+    row.readStep = () => ({outcome: /^\d+$/.test(outcomeControl.value) ? Number(outcomeControl.value) : outcomeControl.value, delay_ms: Number(delayControl.value)});
+    return row;
+  }
+  function addStep(outcome = "503", delay = 0) {
+    if (steps.children.length >= 20) return;
+    const alternativeList = node("div");
+    alternativeList.append(optionRow(outcome, delay, alternativeList));
+    const item = node("li", {}, alternativeList,
+      node("div", {class: "actions"},
+        button("Add alternative", () => {
+          if (alternativeList.children.length < 20) alternativeList.append(optionRow("429", 0, alternativeList));
+        }),
+        button("Remove step", () => { if (steps.children.length > 1) item.remove(); })));
+    item.readStep = () => {
+      const alternatives = [...alternativeList.children].map(row => row.readStep());
+      return alternatives.length > 1 ? {alternatives} : alternatives[0];
+    };
+    steps.append(item);
+  }
+  addStep("503", 75);
+  addStep("429", 100);
+  addStep("200", 25);
+  const [scenarioFile, scenarioSelect] = field("Saved scenario", "select", {}, [option("", "Choose a scenario", ""),
+    ...Object.keys(stored).map(name => option(name, name, ""))]);
+  function showScenario(item) {
+    scenario = item;
+    state.scenario = item;
+    state.scenarioProject = projectId;
+    replace(preview, heading(item.name, "h3"), item.seed ? hint(`Seed ${item.seed}`) : null,
+      node("ol", {}, item.steps.map(step => node("li", {}, code(step.outcome), ` · ${step.delay_ms} ms`))),
+      button("Download scenario TOML", () => download({text: item.text, name: item.name + ".toml", type: "text/plain"})));
+  }
+  scenarioSelect.addEventListener("change", () => {
+    if (stored[scenarioSelect.value]) showScenario(stored[scenarioSelect.value]);
+  });
+  if (scenario) showScenario(scenario);
+  function selectedScenario() {
+    if (!scenario) throw new Error("Prepare or select a scenario first.");
+    return scenario.text;
+  }
+  function showResult(artifact) {
+    const parsed = artifact.type === "application/json" ? JSON.parse(artifact.text) : null;
+    replace(result, heading("Resilience evidence", "h3"),
+      parsed?.cases ? [hint(`${caption(parsed.cases[0]?.source)} · final status ${parsed.final_status ?? "unavailable"} · ${parsed.dependency_attempts ?? parsed.events?.length ?? 0} attempts · ${parsed.client_elapsed_ms ?? parsed.simulated_elapsed_ms ?? 0} ms`),
+        parsed.cases.flatMap(entry => entry.assertions.map(assertion => assertionRow(assertion, entry.source))),
+        parsed.events?.length ? node("ol", {}, parsed.events.map(event => node("li", {}, `Attempt ${event.attempt} · ${event.outcome} · ${event.elapsed_ms} ms`))) : null] :
+        node("pre", {}, parsed ? JSON.stringify(parsed, null, 2) : artifact.text),
+      button("Download resilience evidence", () => download(artifact)));
+  }
+  const [clientField, client] = field("Simulation client", "select", {}, [option("retry", "Retry", "retry"), option("single", "Single attempt", "retry")]);
+  const [formatField, format] = field("Result format", "select", {}, [option("json", "JSON", "json"), option("text", "Text", "json")]);
+  const [upstreamField, upstream] = field("Upstream loopback origin", "input", {type: "url", value: state.project.origin, required: true});
+  const [portField, port] = field("Proxy port (0 chooses a free port)", "input", {type: "number", min: 0, max: 65535, value: 0, required: true});
+  const [authField, authorized] = checkbox("I authorize GET /dependency on this loopback upstream", {required: true});
+  async function showProxy() {
+    clearTimeout(proxyTimer);
+    const status = await projectApi("resilience/proxy-status");
+    if (!connection.isConnected || projectId !== state.project?.id) return;
+    const ready = status.events.find(event => event.event === "ready");
+    const finished = status.events.find(event => event.event === "finished");
+    replace(connection, hint(status.running ? "Proxy running" : finished ? caption(finished.reason) : "Proxy stopped"),
+      ready ? code(ready.origin + "/dependency") : null,
+      ready ? hint("Configure the demo client’s dependency URL to this address. Review a single live case in Operations to associate its measurement.") : null,
+      status.events.filter(event => event.event === "step").map(event => node("p", {}, `Attempt ${event.attempt} · ${event.status ?? event.outcome} · ${event.elapsed_ms} ms`)),
+      ready ? button("Download proxy trace", event => work(event.currentTarget, "Reading trace…", async () => download(await projectApi("resilience/proxy-trace")))) : null);
+    if (status.running) proxyTimer = setTimeout(() => {
+      if (connection.isConnected) showProxy().catch(error => {message.textContent = error.message;});
+    }, 850);
+  }
+  setTimeout(() => showProxy().catch(error => {message.textContent = error.message;}), 0);
+  const [traceField, trace] = fileField("Saved proxy trace (optional when using the current proxy)", ".jsonl");
+  const [observationField, observation] = fileField("Client observation", ".json");
+  const [runField, runSelect] = field("Measurement from a run", "select", {},
+    [option("", "Upload a measurement", ""), ...state.runs.filter(run => run.kind === "scan").map(run => option(run.id, `${run.started} · ${run.scope}`, ""))]);
+  const [scanField, scan] = fileField("Saved scan evidence", ".json");
+  const [assessmentField, assessmentFile] = fileField("Saved proxy assessment", ".json");
+  const [correlationField, correlateRun] = field("Scan evidence from history", "select", {},
+    [option("", "Upload scan evidence", ""), ...state.runs.filter(run => run.kind === "scan").map(run => option(run.id, `${run.started} · ${run.scope}`, ""))]);
+  async function measurement() {
+    return runSelect.value ? {run: runSelect.value} : {observation: await read(observation.files[0])};
+  }
+  return node("div", {},
+    node("div", {class: "settings-grid"},
+      node("section", {class: "panel"}, heading("Scenario"), scenarioFile,
+        form({label: "Prepare and save scenario", pending: "Materializing scenario…", async run() {
+          const values = Object.fromEntries(Object.entries(scenarioFields).map(([key, [,control]]) => [key, key === "name" ? control.value : Number(control.value)]));
+          values.steps = [...steps.children].map(item => item.readStep());
+          const template = input.files[0] ? await read(input.files[0]) : values;
+          const result = await projectApi("resilience/scenario", {scenario: template, seed: seed.value, save: true});
+          stored[result.name] = result;
+          if (![...scenarioSelect.options].some(item => item.value === result.name)) scenarioSelect.append(option(result.name, result.name, result.name));
+          scenarioSelect.value = result.name;
+          showScenario(result);
+        }},
+        importField, node("details", {open: true}, node("summary", {}, "Scenario editor"),
+          Object.values(scenarioFields).map(([control]) => control), steps, button("Add step", () => addStep())),
+        seedField), preview),
+      node("section", {class: "panel"}, heading("Replay and measure"), formatField,
+        form({label: "Simulate scenario", pending: "Running simulated client…", async run() {
+          showResult(await projectApi("resilience/simulate", {scenario: selectedScenario(), client: client.value, format: format.value}));
+        }}, clientField),
+        form({label: "Start proxy", pending: "Starting bounded local proxy…", async run() {
+          await projectApi("resilience/proxy-start", {scenario: selectedScenario(), upstream: upstream.value, port: Number(port.value), authorized: authorized.checked});
+          await showProxy();
+        }}, upstreamField, portField, authField),
+        connection,
+        button("Stop proxy", event => work(event.currentTarget, "Stopping proxy…", async () => {
+          await projectApi("resilience/proxy-stop");
+          await showProxy();
+        }))),
+      node("section", {class: "panel"}, heading("Assess and correlate"), traceField, runField, observationField,
+        node("div", {class: "actions"},
+          button("Link client measurement", event => work(event.currentTarget, "Linking observation…", async () => {
+            await projectApi("resilience/proxy-link", await measurement());
+            await showProxy();
+          })),
+          button("Assess client", event => work(event.currentTarget, "Assessing observation…", async () => {
+            const artifact = await projectApi("resilience/assess", {scenario: selectedScenario(), trace: trace.files[0] ? await read(trace.files[0]) : "", ...await measurement(), format: "json"});
+            assessment = artifact.text;
+            showResult(artifact);
+          }))),
+        form({label: "Correlate", pending: "Correlating evidence…", async run() {
+          const source = correlateRun.value ? {run: correlateRun.value} : {scan: await read(scan.files[0])};
+          showResult(await projectApi("resilience/correlate", {...source,
+            assessment: assessmentFile.files[0] ? await read(assessmentFile.files[0]) : assessment, format: format.value}));
+        }}, correlationField, scanField, assessmentField))
+    ), result);
+}
+
+window.addEventListener("hashchange", () => work(null, "Opening EndNext…", () => loadPage(true)));
+work(null, "Opening EndNext…", () => loadPage());

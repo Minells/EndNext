@@ -31,12 +31,14 @@ dev = [
 
 [project.scripts]
 endnext = "endnext.entry:main"
+endnext-desktop = "endnext_desktop.server:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
 "endnext._dashboard_assets" = ["*.css", "*.svg", "*.js"]
+"endnext_desktop" = ["assets/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

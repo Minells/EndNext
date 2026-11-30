@@ -79,12 +79,15 @@ def scan(
     *,
     proxy_run_id: str | None = None,
     bearer_grants: frozenset[tuple[str, str, str]] = frozenset(),
+    on_case: Callable[[ScanRun], None] | None = None,
+    hold_http: Callable[[Case], str | None] | None = None,
 ) -> ScanRun:
     target = Target.load(config.target)
     plan = build_plan(
         contract.inventory(),
         config,
         allows_http=lambda case: target.request(case) is not None,
+        hold_http=hold_http,
     )
     for operation in plan.operations:
         for planned in operation.cases:
@@ -138,6 +141,15 @@ def scan(
                         record if proxy_run_id is not None else None,
                     )
                 )
+                if on_case is not None:
+                    on_case(
+                        ScanRun(
+                            plan.request_budget,
+                            transport.attempted,
+                            transport.sent,
+                            tuple(outcomes),
+                        )
+                    )
     finally:
         transport.close()
     return ScanRun(
