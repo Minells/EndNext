@@ -539,10 +539,11 @@ class Workspace:
                 "started": started,
                 "state": state,
                 "has_evidence": bool(has_evidence),
+                "has_observation": bool(has_observation),
                 **decode_json(payload.encode(), "run"),
             }
-            for run, started, state, payload, has_evidence in self.db.execute(
-                "SELECT id,started,state,payload,evidence IS NOT NULL "
+            for run, started, state, payload, has_evidence, has_observation in self.db.execute(
+                "SELECT id,started,state,payload,evidence IS NOT NULL,observation IS NOT NULL "
                 "FROM runs WHERE project=? ORDER BY rowid DESC LIMIT 100",
                 (identifier,),
             )

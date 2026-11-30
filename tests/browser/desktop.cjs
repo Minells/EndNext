@@ -169,7 +169,7 @@ async function flow(engine, service) {
     await verifyIncompleteRegression(page);
     await verifyPostCapture(page);
     await verifyOfflineAndResilience(page, desktop.url, engine.name());
-    if (engine.name() === "chromium") await verifyMeasured(page, desktop.url);
+    await verifyMeasured(page, desktop.url, engine.name());
     await verifyPerformance(page, engine.name());
     console.log(`${engine.name()} ${browser.version()} passed discovery, both visits, offline HTML and a scoped rerun`);
   } finally {
@@ -328,14 +328,52 @@ async function verifyOfflineAndResilience(page, url, engine) {
   await visible(page.getByText("1/1 project operations with executed assertions", {exact: false}));
   await verifyManualResponseAndBundle(page, link, caseName, engine);
   await link("Resilience").click();
-  await page.getByLabel("Existing scenario or template").setInputFiles(path.join(root, "examples/resilience-template.toml"));
-  await page.getByLabel("Seed for alternatives").fill("42");
-  await page.getByRole("button", {name: "Prepare and save scenario"}).click();
-  await visible(page.getByText("Seed 42", {exact: true}));
-  await page.getByRole("button", {name: "Simulate scenario"}).click();
+  await page.getByRole("button", {name: "Simulate a scenario", exact: true}).click();
+  assert.equal(await page.getByLabel("Upstream loopback origin").count(), 0);
+  const templateFile = path.join(root, "examples/resilience-template.toml");
+  const template = async () => {
+    await previewScenario(page, templateFile);
+    await visible(page.getByRole("heading", {name: "Template with alternatives"}));
+  };
+  const saveTemplate = async () => {
+    await page.getByLabel("Seed for alternatives").fill("42");
+    await page.getByRole("button", {name: "Generate and save scenario"}).click();
+    await visible(page.getByText("Seed 42", {exact: true}));
+    return page.locator(".scenario-sequence .sequence").innerText();
+  };
+  await template();
+  const sequence = await saveTemplate();
+  await template();
+  assert.equal(await saveTemplate(), sequence, "same template and seed produce the same sequence");
+  await page.getByRole("button", {name: "Simulate scenario", exact: true}).click();
   await visible(page.getByRole("heading", {name: "Resilience evidence"}));
   await visible(page.getByText("simulated http · final status 200", {exact: false}).first());
+  await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({path: path.join(shots, `${engine}-resilience.png`)});
+
+  await template();
+  await page.locator(".scenario-draft").getByRole("button", {name: "Edit a copy", exact: true}).click();
+  const outcomes = page.getByLabel("Outcome", {exact: true});
+  assert.deepEqual(await outcomes.evaluateAll(controls => controls.map(control => control.value)), ["503", "disconnect", "429", "503", "200"]);
+  assert.equal(await page.getByLabel("Recovery budget in milliseconds").inputValue(), "500");
+  await outcomes.last().fill("202");
+  await page.getByLabel("Expected final status").fill("202");
+  await page.getByLabel("Seed for alternatives").fill("42");
+  await page.getByRole("button", {name: "Prepare and save scenario"}).click();
+  await visible(page.locator(".scenario-sequence").getByText("202", {exact: true}));
+  await page.getByRole("button", {name: "Simulate scenario", exact: true}).click();
+  await visible(page.getByText("simulated http · final status 202", {exact: false}).first());
+  await page.getByText("Export resilience evidence", {exact: true}).click();
+  await page.getByLabel("Resilience export format").selectOption("text");
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", {name: "Download resilience evidence", exact: true}).click();
+  assert.match((await download).suggestedFilename(), /simulate\.txt$/);
+}
+
+async function previewScenario(page, file) {
+  await page.getByText("Import scenario", {exact: true}).click();
+  await page.getByLabel("Existing scenario or template").setInputFiles(file);
+  await page.getByRole("button", {name: "Preview import", exact: true}).click();
 }
 
 async function verifyManualResponseAndBundle(page, link, caseName, engine) {
@@ -375,8 +413,8 @@ async function verifyManualResponseAndBundle(page, link, caseName, engine) {
   await visible(page.getByText(/2 offline cases imported/));
 }
 
-async function verifyMeasured(page, url) {
-  const dependency = path.join(scratch, "dependency-url");
+async function verifyMeasured(page, url, engine) {
+  const dependency = path.join(scratch, engine + "-dependency-url");
   const demo = processFor(python, [path.join(root, "examples/desktop_demo.py"), "--port", "0", "--dependency-file", dependency]);
   const [bound] = await once(demo.stdout, "data");
   const upstream = `http://127.0.0.1:${Number(String(bound).trim())}`;
@@ -386,15 +424,21 @@ async function verifyMeasured(page, url) {
     await visible(page.getByRole("heading", {name: "Items", exact: true, level: 1}));
     const link = name => page.getByRole("navigation", {name: "Project"}).getByRole("link", {name, exact: true});
     await link("Resilience").click();
-    await page.getByLabel("Existing scenario or template").setInputFiles(path.join(root, "examples/resilience-proxy.toml"));
-    await page.getByRole("button", {name: "Prepare and save scenario"}).click();
-    await visible(page.getByRole("heading", {name: "dependency-retry"}));
-    await page.getByRole("checkbox", {name: /I authorize GET/}).check();
-    await page.getByRole("button", {name: "Start proxy"}).click();
-    const endpoint = await visible(page.getByText(/^http:\/\/127\.0\.0\.1:\d+\/dependency$/));
-    const proxy = (await endpoint.textContent()).replace(/\/dependency$/, "");
+    await page.getByRole("button", {name: "Measure a real client", exact: true}).click();
+    await previewScenario(page, path.join(root, "examples/resilience-proxy.toml"));
+    await visible(page.getByRole("heading", {name: "Concrete sequence"}));
+    await page.getByRole("button", {name: "Save imported scenario"}).click();
+    await visible(page.getByRole("heading", {name: "dependency-retry", exact: true}));
+    const start = async () => {
+      assert.equal(await page.getByLabel("Proxy port (0 chooses a free port)").isVisible(), false);
+      await page.getByRole("checkbox", {name: /I authorize GET/}).check();
+      await page.getByRole("button", {name: "Start proxy"}).click();
+      const endpoint = await visible(page.getByText(/^http:\/\/127\.0\.0\.1:\d+\/dependency$/));
+      return (await endpoint.textContent()).replace(/\/dependency$/, "");
+    };
+    const proxy = await start();
     fs.writeFileSync(dependency, proxy);
-    await link("Operations").click();
+    await page.getByRole("link", {name: "Open Operations", exact: true}).click();
     await page.getByRole("button", {name: "GET /verify-dependency Ready to review", exact: true}).click();
     await page.getByRole("button", {name: "Review this case", exact: true}).click();
     await page.getByRole("checkbox", {name: /I authorize the listed GET/}).check();
@@ -402,24 +446,44 @@ async function verifyMeasured(page, url) {
     await page.getByRole("button", {name: "Run selected cases"}).click();
     await visible(page.getByRole("heading", {name: "Case evidence"}));
     await link("Resilience").click();
-    await page.getByLabel("Measurement from a run").selectOption({index: 1});
+    await visible(page.getByRole("button", {name: "Stop proxy"}));
+    assert.ok(await page.getByLabel("Measurement from a run").inputValue(), "proposes the only measured run");
+    await page.getByText("Import existing evidence", {exact: true}).click();
+    const file = page.getByLabel("Client observation");
+    await file.setInputFiles({name: "unrelated.json", mimeType: "application/json", buffer: Buffer.from(
+      '{"run_id":"00000000-0000-0000-0000-000000000000","status":200,"elapsed_ms":1}')});
     await page.getByRole("button", {name: "Link client measurement"}).click();
-    await visible(page.getByText("complete", {exact: true}));
+    await visible(page.getByText("The client observation belongs to a different proxy run.", {exact: true}));
+    await file.setInputFiles([]);
+    await page.getByRole("button", {name: "Link client measurement"}).click();
+    await visible(page.getByText("Proxy stopped · complete", {exact: true}));
     await page.getByRole("button", {name: "Assess client", exact: true}).click();
     await visible(page.getByText("live proxy · final status 200 · 3 attempts", {exact: false}));
-    await page.getByLabel("Scan evidence from history").selectOption({index: 1});
+    assert.equal(await page.getByLabel("Scan evidence from history").inputValue(),
+      await page.getByLabel("Measurement from a run").inputValue());
     await page.getByRole("button", {name: "Correlate", exact: true}).click();
-    await visible(page.getByText("scan_resilience_correlation", {exact: false}));
-    await page.screenshot({path: path.join(shots, "chromium-measured.png")});
-    let ended;
-    try { await fetch(proxy + "/dependency"); } catch { ended = true; }
-    assert.equal(ended, true, "proxy released its listener");
-    console.log("Chromium: GUI proxy, measured application request, assessment, correlation and port release passed");
+    await visible(page.getByText("Linked scan and proxy evidence for", {exact: false}));
+    await page.screenshot({path: path.join(shots, `${engine}-measured.png`)});
+    await assertListenerClosed(proxy);
+
+    const restarted = await start();
+    await page.getByRole("link", {name: "Projects", exact: true}).click();
+    await page.locator(".project-row").filter({hasText: upstream}).getByRole("link", {name: "Items", exact: true}).click();
+    await link("Resilience").click();
+    await visible(page.getByText(restarted + "/dependency", {exact: true}));
+    await page.getByRole("button", {name: "Stop proxy", exact: true}).click();
+    await visible(page.getByText(/Proxy stopped/));
+    await assertListenerClosed(restarted);
+    console.log(`${engine}: GUI proxy, measured request, assessment, correlation, manual stop and port release passed`);
     await page.goto(url);
     await page.getByRole("link", {name: "Django Ninja addition", exact: true}).click();
   } finally {
     await stop(demo);
   }
+}
+
+async function assertListenerClosed(origin) {
+  await assert.rejects(fetch(origin + "/dependency"), /fetch failed/, "proxy released its listener");
 }
 
 async function verifyPerformance(page, engine) {

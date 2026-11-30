@@ -1083,158 +1083,397 @@ function offlineTools() {
       })) : null));
 }
 
+const resilienceContexts = new Map();
+
 function resilienceView() {
-  const stored = state.project.scenarios;
-  let scenario = state.scenarioProject === state.project.id ? state.scenario : null;
-  let assessment = "";
-  let proxyTimer;
-  const projectId = state.project.id;
-  const result = node("div", {class: "tool-result"});
-  const preview = node("div");
-  const connection = node("div");
-  const scenarioFields = {};
-  for (const [key, title, attrs] of [
-    ["name", "Scenario name", {value: "dependency-retry", required: true}],
-    ["expected_status", "Expected final status", {type: "number", min: 200, max: 299, value: 200, required: true}],
-    ["min_attempts", "Minimum attempts", {type: "number", min: 1, max: 20, value: 3, required: true}],
-    ["max_attempts", "Maximum attempts", {type: "number", min: 1, max: 20, value: 3, required: true}],
-    ["recovery_budget_ms", "Recovery budget in milliseconds", {type: "number", min: 0, max: 60000, value: 2000, required: true}],
-  ]) scenarioFields[key] = field(title, "input", attrs);
-  const [seedField, seed] = field("Seed for alternatives", "input", {inputmode: "numeric", pattern: "[0-9]{1,19}", autocomplete: "off"});
-  const [importField, input] = fileField("Existing scenario or template", ".toml");
-  const steps = node("ol");
-  function optionRow(outcome, delay, enclosing) {
-    const [outcomeField, outcomeControl] = field("Outcome", "input", {value: outcome, required: true, placeholder: "503, timeout, disconnect or forward"});
-    const [delayField, delayControl] = field("Delay in milliseconds", "input", {type: "number", min: 0, max: 5000, value: delay, required: true});
-    const row = node("div", {class: "actions"}, outcomeField, delayField,
-      button("Remove outcome", () => { if (enclosing.children.length > 1) row.remove(); }));
-    row.readStep = () => ({outcome: /^\d+$/.test(outcomeControl.value) ? Number(outcomeControl.value) : outcomeControl.value, delay_ms: Number(delayControl.value)});
-    return row;
+  const id = state.project.id;
+  const project = state.project;
+  const context = resilienceContexts.get(id) ?? {mode: "", client: "retry"};
+  resilienceContexts.set(id, context);
+  const call = (action, payload = {}) => api(`resilience/${action}`, {project: id, ...payload});
+  const screen = node("section", {class: "resilience-flow"});
+  function choose(mode) {
+    context.mode = mode;
+    draw();
+    screen.querySelector("h2").focus();
   }
-  function addStep(outcome = "503", delay = 0) {
+  function draw() {
+    const mode = context.mode;
+    const title = mode === "simulate" ? "Simulate a scenario" :
+      mode === "measure" ? "Measure a real client" : "Resilience";
+    const header = node("h2", {tabindex: -1}, title);
+    if (!mode) {
+      replace(screen, header, node("div", {class: "settings-grid"},
+        node("section", {class: "panel"}, heading("Simulate a scenario", "h3"),
+          hint("Replay a sequence with the built-in retry or single-attempt client."),
+          button("Simulate a scenario", () => choose("simulate"))),
+        node("section", {class: "panel"}, heading("Measure a real client", "h3"),
+          hint("Run a local proxy, observe an application request and link the evidence."),
+          button("Measure a real client", () => choose("measure")))));
+      return;
+    }
+    const result = node("div", {class: "tool-result"});
+    const showResult = artifact => {
+      context[mode + "Result"] = artifact;
+      replace(result, resilienceResult(artifact));
+    };
+    const savedResult = context[mode + "Result"];
+    if (savedResult) replace(result, resilienceResult(savedResult));
+    let scenario = null;
+    const selected = () => scenario;
+    const actions = mode === "simulate" ? simulationActions(call, context, selected, showResult) :
+      measurementActions(call, context, project, state.runs, selected, showResult);
+    function changed(item) {
+      scenario = item;
+      actions.update();
+    }
+    replace(screen,
+      button("Resilience paths", () => choose(""), {class: "back-link"}), header,
+      scenarioPicker(call, context, project.scenarios, changed), actions.content, result);
+    actions.update();
+  }
+  draw();
+  if (!context.mode) {
+    call("proxy-status").then(status => {
+      if (screen.isConnected && !context.mode && status.running) choose("measure");
+    }).catch(() => {});
+  }
+  return screen;
+}
+
+function showSequence(steps) {
+  const description = step => [code(step.outcome), ` · ${step.delay_ms ?? 0} ms`];
+  return node("ol", {class: "sequence"}, steps.map(step => node("li", {}, step.alternatives ?
+    ["Choose one outcome", node("ul", {}, step.alternatives.map(item => node("li", {}, description(item))))] : description(step))));
+}
+
+function seedControl(value = "") {
+  return field("Seed for alternatives", "input", {value, inputmode: "numeric", required: true, pattern: "[0-9]{1,19}", autocomplete: "off"});
+}
+
+function scenarioPicker(call, context, stored, changed) {
+  const [savedField, saved] = field("Saved scenario", "select", {}, [
+    option("", "Choose a scenario", context.scenarioName),
+    ...Object.keys(stored).map(name => option(name, name, context.scenarioName))
+  ]);
+  const sequence = node("div", {class: "scenario-sequence"});
+  const draft = node("div", {class: "scenario-draft"});
+  const [importField, input] = fileField("Existing scenario or template", ".toml");
+  input.required = true;
+  const importTools = node("details", {class: "details"}, node("summary", {}, "Import scenario"),
+    form({label: "Preview import", async run() {
+      const text = await inField(input, () => read(input.files[0]));
+      if (text == null) return;
+      const artifact = await inField(input, () => call("inspect", {scenario: text}));
+      if (artifact) {
+        importTools.open = false;
+        showImport(artifact, text);
+      }
+    }}, importField));
+  const add = button("New scenario", () => editScenario({
+    name: copyName("dependency-retry"),
+    expected_status: 200, min_attempts: 3, max_attempts: 3, recovery_budget_ms: 2000,
+    steps: [{outcome: 503, delay_ms: 75}, {outcome: 429, delay_ms: 100}, {outcome: 200, delay_ms: 25}]
+  }, add));
+  function copyName(name) {
+    const base = name.slice(0, 118);
+    let choice = base;
+    for (let index = 1; Object.hasOwn(stored, choice); index++) choice = `${base}-${index + 1}`;
+    return choice;
+  }
+  function select() {
+    const item = Object.hasOwn(stored, saved.value) ? stored[saved.value] : null;
+    context.scenarioName = item?.name ?? "";
+    replace(draft);
+    sequence.hidden = false;
+    replace(sequence, item ? [
+      heading(item.name, "h4"), item.seed != null ? hint(`Seed ${item.seed}`) : null,
+      showSequence(item.steps),
+      node("div", {class: "case-actions"}, button("Edit a copy", event => work(event.currentTarget, "Reading saved scenario…", async () => {
+        const artifact = await call("inspect", {scenario: item.text});
+        if (sequence.isConnected) editScenario({...artifact.editor, name: copyName(artifact.name + "-copy")}, saved);
+      })), button("Download scenario TOML", () => download({text: item.text, name: item.name + ".toml", type: "text/plain"})))
+    ] : hint("Choose a saved scenario, import one, or create a new scenario."));
+    changed(item);
+  }
+  saved.addEventListener("change", select);
+  function startDraft(...contents) {
+    sequence.hidden = true;
+    replace(draft, ...contents);
+    changed(null);
+    draft.querySelector("h4").focus();
+  }
+  function cancel(trigger) {
+    select();
+    trigger.focus();
+  }
+  async function save(scenario, seed) {
+    const item = await call("scenario", {scenario, seed, save: true});
+    stored[item.name] = item;
+    if (!saved.isConnected) return;
+    if (![...saved.options].some(entry => entry.value === item.name)) saved.append(option(item.name, item.name, item.name));
+    saved.value = item.name;
+    select();
+    const title = sequence.querySelector("h4");
+    title.tabIndex = -1;
+    title.focus();
+  }
+  function showImport(artifact, text) {
+    const [seedField, seed] = seedControl();
+    startDraft(node("h4", {tabindex: -1}, artifact.template ? "Template with alternatives" : "Concrete sequence"),
+      hint(artifact.name), showSequence(artifact.editor.steps),
+      form({label: artifact.template ? "Generate and save scenario" : "Save imported scenario", async run() {
+        if (artifact.template) await inField(seed, () => save(text, seed.value));
+        else await save(text, "");
+      }}, artifact.template ? seedField : null),
+      node("div", {class: "case-actions"},
+        button("Edit a copy", () => editScenario({...artifact.editor, name: copyName(artifact.name + "-copy")}, importTools.querySelector("summary"))),
+        button("Cancel import", () => cancel(importTools.querySelector("summary")))));
+  }
+  function editScenario(values, trigger) {
+    startDraft(node("h4", {tabindex: -1}, "Scenario editor"),
+      scenarioEditor(values, save), button("Cancel editing", () => cancel(trigger)));
+  }
+  select();
+  return node("section", {class: "panel scenario-panel"}, heading("Scenario", "h3"),
+    savedField, add, importTools, sequence, draft);
+}
+
+function scenarioEditor(values, save) {
+  const fields = new Map();
+  for (const [key, label, attrs] of [
+    ["name", "Scenario name", {maxlength: 128, pattern: "[a-zA-Z0-9][a-zA-Z0-9_.\\-]{0,127}"}],
+    ["expected_status", "Expected final status", {type: "number", min: 200, max: 299}],
+    ["min_attempts", "Minimum attempts", {type: "number", min: 1, max: 20}],
+    ["max_attempts", "Maximum attempts", {type: "number", min: 1, max: 20}],
+    ["recovery_budget_ms", "Recovery budget in milliseconds", {type: "number", min: 0, max: 60000}],
+  ]) fields.set(key, field(label, "input", {...attrs, value: values[key], required: true}));
+  const [seedField, seed] = seedControl();
+  const steps = node("ol", {class: "scenario-steps"});
+  function setSeedVisibility() {
+    const template = [...steps.children].some(step => step.querySelectorAll("fieldset").length > 1);
+    seedField.hidden = !template;
+    seed.required = template;
+  }
+  function addStep(data) {
     if (steps.children.length >= 20) return;
-    const alternativeList = node("div");
-    alternativeList.append(optionRow(outcome, delay, alternativeList));
-    const item = node("li", {}, alternativeList,
-      node("div", {class: "actions"},
-        button("Add alternative", () => {
-          if (alternativeList.children.length < 20) alternativeList.append(optionRow("429", 0, alternativeList));
-        }),
-        button("Remove step", () => { if (steps.children.length > 1) item.remove(); })));
+    const alternatives = node("div");
+    const addAlternative = button("Add alternative", () => addOutcome({outcome: 429, delay_ms: 0}, true));
+    const removeStep = button("Remove step", () => {
+      if (steps.children.length > 1) {
+        const next = item.nextElementSibling || item.previousElementSibling;
+        item.remove();
+        next.querySelector("input").focus();
+        setSeedVisibility();
+      }
+    });
+    function addOutcome(step, focus = false) {
+      if (alternatives.children.length >= 20) return;
+      const [outcomeField, outcome] = field("Outcome", "input", {value: step.outcome, required: true, placeholder: "503, timeout, disconnect or forward"});
+      const [delayField, delay] = field("Delay in milliseconds", "input", {type: "number", min: 0, max: 5000, value: step.delay_ms ?? 0, required: true});
+      const row = node("fieldset", {class: "step-option"}, node("legend", {}, "Outcome and delay"), outcomeField, delayField,
+        button("Remove outcome", () => {
+          if (alternatives.children.length > 1) {
+            row.remove();
+            addAlternative.focus();
+            setSeedVisibility();
+          }
+        }));
+      row.readStep = () => ({outcome: /^\d+$/.test(outcome.value) ? Number(outcome.value) : outcome.value, delay_ms: Number(delay.value)});
+      alternatives.append(row);
+      if (focus) outcome.focus();
+      setSeedVisibility();
+    }
+    const item = node("li", {}, alternatives, node("div", {class: "case-actions"}, addAlternative, removeStep));
     item.readStep = () => {
-      const alternatives = [...alternativeList.children].map(row => row.readStep());
-      return alternatives.length > 1 ? {alternatives} : alternatives[0];
+      const options = [...alternatives.children].map(row => row.readStep());
+      return options.length > 1 ? {alternatives: options} : options[0];
     };
     steps.append(item);
+    for (const step of data.alternatives ?? [data]) addOutcome(step);
+    return item;
   }
-  addStep("503", 75);
-  addStep("429", 100);
-  addStep("200", 25);
-  const [scenarioFile, scenarioSelect] = field("Saved scenario", "select", {}, [option("", "Choose a scenario", ""),
-    ...Object.keys(stored).map(name => option(name, name, ""))]);
-  function showScenario(item) {
-    scenario = item;
-    state.scenario = item;
-    state.scenarioProject = projectId;
-    replace(preview, heading(item.name, "h3"), item.seed ? hint(`Seed ${item.seed}`) : null,
-      node("ol", {}, item.steps.map(step => node("li", {}, code(step.outcome), ` · ${step.delay_ms} ms`))),
-      button("Download scenario TOML", () => download({text: item.text, name: item.name + ".toml", type: "text/plain"})));
+  for (const step of values.steps) addStep(step);
+  return form({label: "Prepare and save scenario", pending: "Materializing scenario…", async run() {
+    const data = Object.fromEntries([...fields].map(([key, [, control]]) => [key, key === "name" ? control.value : Number(control.value)]));
+    data.steps = [...steps.children].map(item => item.readStep());
+    await save(data, seedField.hidden ? "" : seed.value).catch(error => {
+      const matchingField = [...fields].find(([key]) => error.message.includes(key));
+      if (matchingField) fieldProblem(matchingField[1][1], error.message);
+      else if (!seedField.hidden && /seed/i.test(error.message)) fieldProblem(seed, error.message);
+      else throw error;
+    });
+  }}, node("div", {class: "scenario-fields"}, [...fields.values()].map(([container]) => container)), steps,
+    button("Add step", () => addStep({outcome: 503, delay_ms: 0})?.querySelector("input").focus()), seedField);
+}
+
+function resilienceResult(artifact) {
+  const data = JSON.parse(artifact.text);
+  const [formatField, format] = field("Resilience export format", "select", {}, [
+    option("json", "JSON", "json"), ...(artifact.plain ? [option("text", "Text", "json")] : [])
+  ]);
+  const evidence = data.cases ? [
+    hint(`${caption(data.cases[0]?.source)} · final status ${data.final_status ?? "unavailable"} · ${data.dependency_attempts ?? data.events?.length ?? 0} attempts · ${data.client_elapsed_ms ?? data.simulated_elapsed_ms ?? 0} ms`),
+    data.cases.flatMap(entry => entry.assertions.map(assertion => assertionRow(assertion, entry.source))),
+    data.events?.length ? node("details", {}, node("summary", {}, "Attempt timeline"),
+      node("ol", {}, data.events.map(event => node("li", {}, `Attempt ${event.attempt} · ${event.outcome} · ${event.elapsed_ms} ms`)))) : null
+  ] : [
+    node("p", {}, "Linked scan and proxy evidence for ", pathLabel(data.operation), " · ", data.scan_state),
+    hint(`${data.findings.length} scan findings · ${data.resilience_assertions.length} resilience assertions`),
+    node("details", {}, node("summary", {}, "Correlation identifiers and checks"), node("pre", {}, JSON.stringify(data, null, 2)))
+  ];
+  return node("section", {class: "panel"}, heading("Resilience evidence", "h3"), evidence,
+    node("details", {}, node("summary", {}, "Export resilience evidence"), formatField,
+      button("Download resilience evidence", () => download(format.value === "text" ? artifact.plain : artifact))));
+}
+
+function simulationActions(call, context, selected, showResult) {
+  const [clientField, client] = field("Simulation client", "select", {}, [
+    option("retry", "Retry", context.client), option("single", "Single attempt", context.client)
+  ]);
+  client.addEventListener("change", () => { context.client = client.value; });
+  const next = hint("");
+  const replay = form({label: "Simulate scenario", pending: "Running simulated client…", async run() {
+    showResult(await call("simulate", {scenario: selected().text, client: client.value, include_text: true}));
+  }}, clientField, next);
+  function update() {
+    const item = selected();
+    const forward = item?.steps.some(step => step.outcome === "forward");
+    replay.querySelector("[type=submit]").disabled = !item || forward;
+    next.textContent = !item ? "Choose and save a concrete scenario to simulate." :
+      forward ? "This sequence forwards to an upstream. Choose Measure a real client." : "";
   }
-  scenarioSelect.addEventListener("change", () => {
-    if (stored[scenarioSelect.value]) showScenario(stored[scenarioSelect.value]);
-  });
-  if (scenario) showScenario(scenario);
-  function selectedScenario() {
-    if (!scenario) throw new Error("Prepare or select a scenario first.");
-    return scenario.text;
-  }
-  function showResult(artifact) {
-    const parsed = artifact.type === "application/json" ? JSON.parse(artifact.text) : null;
-    replace(result, heading("Resilience evidence", "h3"),
-      parsed?.cases ? [hint(`${caption(parsed.cases[0]?.source)} · final status ${parsed.final_status ?? "unavailable"} · ${parsed.dependency_attempts ?? parsed.events?.length ?? 0} attempts · ${parsed.client_elapsed_ms ?? parsed.simulated_elapsed_ms ?? 0} ms`),
-        parsed.cases.flatMap(entry => entry.assertions.map(assertion => assertionRow(assertion, entry.source))),
-        parsed.events?.length ? node("ol", {}, parsed.events.map(event => node("li", {}, `Attempt ${event.attempt} · ${event.outcome} · ${event.elapsed_ms} ms`))) : null] :
-        node("pre", {}, parsed ? JSON.stringify(parsed, null, 2) : artifact.text),
-      button("Download resilience evidence", () => download(artifact)));
-  }
-  const [clientField, client] = field("Simulation client", "select", {}, [option("retry", "Retry", "retry"), option("single", "Single attempt", "retry")]);
-  const [formatField, format] = field("Result format", "select", {}, [option("json", "JSON", "json"), option("text", "Text", "json")]);
-  const [upstreamField, upstream] = field("Upstream loopback origin", "input", {type: "url", value: state.project.origin, required: true});
-  const [portField, port] = field("Proxy port (0 chooses a free port)", "input", {type: "number", min: 0, max: 65535, value: 0, required: true});
+  return {content: node("section", {class: "panel"}, heading("Replay the sequence", "h3"), replay), update};
+}
+
+function measurementActions(call, context, project, runs, selected, showResult) {
+  const [upstreamField, upstream] = field("Upstream loopback origin", "input", {type: "url", value: context.upstream ?? project.origin, required: true});
+  const [portField, port] = field("Proxy port (0 chooses a free port)", "input", {type: "number", min: 0, max: 65535, value: context.port ?? 0, required: true});
   const [authField, authorized] = checkbox("I authorize GET /dependency on this loopback upstream", {required: true});
-  async function showProxy() {
-    clearTimeout(proxyTimer);
-    const status = await projectApi("resilience/proxy-status");
-    if (!connection.isConnected || projectId !== state.project?.id) return;
-    const ready = status.events.find(event => event.event === "ready");
-    const finished = status.events.find(event => event.event === "finished");
-    replace(connection, hint(status.running ? "Proxy running" : finished ? caption(finished.reason) : "Proxy stopped"),
-      ready ? code(ready.origin + "/dependency") : null,
-      ready ? hint("Configure the demo client’s dependency URL to this address. Review a single live case in Operations to associate its measurement.") : null,
-      status.events.filter(event => event.event === "step").map(event => node("p", {}, `Attempt ${event.attempt} · ${event.status ?? event.outcome} · ${event.elapsed_ms} ms`)),
-      ready ? button("Download proxy trace", event => work(event.currentTarget, "Reading trace…", async () => download(await projectApi("resilience/proxy-trace")))) : null);
-    if (status.running) proxyTimer = setTimeout(() => {
-      if (connection.isConnected) showProxy().catch(error => {message.textContent = error.message;});
-    }, 850);
-  }
-  setTimeout(() => showProxy().catch(error => {message.textContent = error.message;}), 0);
-  const [traceField, trace] = fileField("Saved proxy trace (optional when using the current proxy)", ".jsonl");
+  upstream.addEventListener("input", () => { context.upstream = upstream.value; authorized.checked = false; });
+  port.addEventListener("input", () => { context.port = port.value; authorized.checked = false; });
+  const connection = node("div", {class: "proxy-status"});
+  const next = hint("");
+  let status = null;
+  let proxyTimer;
+  let reviewedScenario;
+  const start = form({label: "Start proxy", pending: "Starting local proxy…", async run() {
+    await call("proxy-start", {scenario: selected().text, upstream: upstream.value, port: Number(port.value), authorized: authorized.checked});
+    authorized.checked = false;
+    context.measurementLinked = false;
+    await refreshProxy();
+  }}, upstreamField, node("details", {}, node("summary", {}, "Advanced"), portField), authField, next);
+  const stop = button("Stop proxy", event => work(event.currentTarget, "Stopping proxy…", async () => {
+    await call("proxy-stop");
+    await refreshProxy();
+  }));
+  const proxyTools = node("section", {class: "panel"}, heading("Start the measurement proxy", "h3"), start, connection, stop);
+
+  const [traceField, trace] = fileField("Saved proxy trace", ".jsonl");
   const [observationField, observation] = fileField("Client observation", ".json");
-  const [runField, runSelect] = field("Measurement from a run", "select", {},
-    [option("", "Upload a measurement", ""), ...state.runs.filter(run => run.kind === "scan").map(run => option(run.id, `${run.started} · ${run.scope}`, ""))]);
   const [scanField, scan] = fileField("Saved scan evidence", ".json");
   const [assessmentField, assessmentFile] = fileField("Saved proxy assessment", ".json");
-  const [correlationField, correlateRun] = field("Scan evidence from history", "select", {},
-    [option("", "Upload scan evidence", ""), ...state.runs.filter(run => run.kind === "scan").map(run => option(run.id, `${run.started} · ${run.scope}`, ""))]);
+  const external = node("details", {class: "details"}, node("summary", {}, "Import existing evidence"),
+    observationField, traceField, scanField, assessmentField);
+  const measured = runs.filter(run => run.kind === "scan" && run.has_observation);
+  const defaultRun = measured.some(run => run.id === context.measurementRun) ? context.measurementRun :
+    measured.length === 1 ? measured[0].id : "";
+  const [runField, runSelect] = field("Measurement from a run", "select", {}, [
+    option("", "Choose a measured run", defaultRun), ...measured.map(run => option(run.id, runLabel(run), defaultRun))
+  ]);
+  const scans = runs.filter(run => run.kind === "scan" && run.has_evidence);
+  const defaultScan = context.scanRun ?? defaultRun;
+  const [scanRunField, scanRun] = field("Scan evidence from history", "select", {}, [
+    option("", "Choose scan evidence", defaultScan), ...scans.map(run => option(run.id, runLabel(run), defaultScan))
+  ]);
+  runSelect.addEventListener("change", () => {
+    context.measurementRun = runSelect.value;
+    context.measurementLinked = false;
+    if (!context.scanRun || scans.some(run => run.id === runSelect.value)) {
+      scanRun.value = runSelect.value;
+      context.scanRun = scanRun.value;
+    }
+    update();
+  });
+  scanRun.addEventListener("change", () => { context.scanRun = scanRun.value; update(); });
+  for (const input of [trace, observation, scan, assessmentFile]) input.addEventListener("change", update);
   async function measurement() {
-    return runSelect.value ? {run: runSelect.value} : {observation: await read(observation.files[0])};
+    if (observation.files[0]) return {observation: await read(observation.files[0])};
+    return {run: runSelect.value};
   }
-  return node("div", {},
-    node("div", {class: "settings-grid"},
-      node("section", {class: "panel"}, heading("Scenario"), scenarioFile,
-        form({label: "Prepare and save scenario", pending: "Materializing scenario…", async run() {
-          const values = Object.fromEntries(Object.entries(scenarioFields).map(([key, [,control]]) => [key, key === "name" ? control.value : Number(control.value)]));
-          values.steps = [...steps.children].map(item => item.readStep());
-          const template = input.files[0] ? await read(input.files[0]) : values;
-          const result = await projectApi("resilience/scenario", {scenario: template, seed: seed.value, save: true});
-          stored[result.name] = result;
-          if (![...scenarioSelect.options].some(item => item.value === result.name)) scenarioSelect.append(option(result.name, result.name, result.name));
-          scenarioSelect.value = result.name;
-          showScenario(result);
-        }},
-        importField, node("details", {open: true}, node("summary", {}, "Scenario editor"),
-          Object.values(scenarioFields).map(([control]) => control), steps, button("Add step", () => addStep())),
-        seedField), preview),
-      node("section", {class: "panel"}, heading("Replay and measure"), formatField,
-        form({label: "Simulate scenario", pending: "Running simulated client…", async run() {
-          showResult(await projectApi("resilience/simulate", {scenario: selectedScenario(), client: client.value, format: format.value}));
-        }}, clientField),
-        form({label: "Start proxy", pending: "Starting bounded local proxy…", async run() {
-          await projectApi("resilience/proxy-start", {scenario: selectedScenario(), upstream: upstream.value, port: Number(port.value), authorized: authorized.checked});
-          await showProxy();
-        }}, upstreamField, portField, authField),
-        connection,
-        button("Stop proxy", event => work(event.currentTarget, "Stopping proxy…", async () => {
-          await projectApi("resilience/proxy-stop");
-          await showProxy();
-        }))),
-      node("section", {class: "panel"}, heading("Assess and correlate"), traceField, runField, observationField,
-        node("div", {class: "actions"},
-          button("Link client measurement", event => work(event.currentTarget, "Linking observation…", async () => {
-            await projectApi("resilience/proxy-link", await measurement());
-            await showProxy();
-          })),
-          button("Assess client", event => work(event.currentTarget, "Assessing observation…", async () => {
-            const artifact = await projectApi("resilience/assess", {scenario: selectedScenario(), trace: trace.files[0] ? await read(trace.files[0]) : "", ...await measurement(), format: "json"});
-            assessment = artifact.text;
-            showResult(artifact);
-          }))),
-        form({label: "Correlate", pending: "Correlating evidence…", async run() {
-          const source = correlateRun.value ? {run: correlateRun.value} : {scan: await read(scan.files[0])};
-          showResult(await projectApi("resilience/correlate", {...source,
-            assessment: assessmentFile.files[0] ? await read(assessmentFile.files[0]) : assessment, format: format.value}));
-        }}, correlationField, scanField, assessmentField))
-    ), result);
+  const availability = hint("");
+  const correlateHint = hint("");
+  const link = button("Link client measurement", event => work(event.currentTarget, "Linking observation…", async () => {
+    await call("proxy-link", await measurement());
+    context.measurementLinked = true;
+    await refreshProxy();
+  }).finally(update));
+  const assess = button("Assess client", event => work(event.currentTarget, "Assessing observation…", async () => {
+    const artifact = await call("assess", {scenario: selected().text, trace: trace.files[0] ? await read(trace.files[0]) : "",
+      ...await measurement(), include_text: true});
+    context.assessment = artifact.text;
+    showResult(artifact);
+    update();
+  }));
+  const correlate = button("Correlate", event => work(event.currentTarget, "Correlating evidence…", async () => {
+    showResult(await call("correlate", {...(scan.files[0] ? {scan: await read(scan.files[0])} : {run: scanRun.value}),
+      assessment: assessmentFile.files[0] ? await read(assessmentFile.files[0]) : context.assessment, include_text: true}));
+  }));
+  const traceDownload = button("Download proxy trace", event => work(event.currentTarget, "Reading trace…", async () => {
+    download(await call("proxy-trace"));
+  }));
+  function update() {
+    const scenario = selected();
+    if (reviewedScenario !== scenario?.text) {
+      reviewedScenario = scenario?.text;
+      authorized.checked = false;
+    }
+    const ready = status?.events.some(event => event.event === "ready");
+    const running = status?.running;
+    const haveMeasurement = Boolean(runSelect.value || observation.files[0]);
+    stop.hidden = !running;
+    start.hidden = Boolean(running);
+    start.querySelector("[type=submit]").disabled = !selected() || status == null;
+    next.textContent = !selected() ? "Choose a scenario before starting a proxy." : "";
+    link.disabled = !haveMeasurement || !running || !ready || context.measurementLinked;
+    assess.disabled = !selected() || !haveMeasurement || !(trace.files[0] || (ready && !running));
+    traceDownload.hidden = !ready;
+    correlate.disabled = !(context.assessment || assessmentFile.files[0]) || !(scanRun.value || scan.files[0]);
+    availability.textContent = !haveMeasurement ? "Measure a request in Operations or import a client observation." :
+      running ? (context.measurementLinked ? "Waiting for the proxy to finish." : "Link the measurement to finish the proxy trace.") :
+      assess.disabled ? "Choose the matching scenario and a saved proxy trace." : "The measurement can be assessed.";
+    correlateHint.textContent = correlate.disabled ? "Select scan evidence and complete or import a proxy assessment." : "";
+  }
+  async function refreshProxy() {
+    clearTimeout(proxyTimer);
+    const latest = await call("proxy-status");
+    if (!connection.isConnected) return;
+    const changed = JSON.stringify(status) !== JSON.stringify(latest);
+    status = latest;
+    const ready = status.events.find(event => event.event === "ready");
+    const finished = status.events.find(event => event.event === "finished");
+    const attempts = status.events.filter(event => event.event === "step");
+    if (changed) replace(connection, node("p", {class: "proxy-label", role: "status"}, status.running ? (ready ? "Proxy running" : "Waiting for proxy") :
+      finished ? `Proxy stopped · ${caption(finished.reason)}` : "Proxy stopped"),
+      ready && status.running ? node("p", {}, code(ready.origin + "/dependency")) : null,
+      ready && status.running ? hint("Use this as the client’s dependency URL. In Operations, review one live case and associate the request with the proxy.") : null,
+      ready && status.running ? node("a", {href: `#${project.id}/0`}, "Open Operations") : null,
+      attempts.length ? node("ol", {}, attempts.map(event => node("li", {}, `${event.status ?? event.outcome} · ${event.elapsed_ms} ms`))) : null);
+    update();
+    if (status.running) proxyTimer = setTimeout(checkProxy, 550);
+  }
+  function checkProxy() {
+    if (connection.isConnected) refreshProxy().catch(error => {
+      status = {running: false, events: []};
+      replace(connection, hint(error.message));
+      update();
+    });
+  }
+  setTimeout(checkProxy, 0);
+  return {content: [proxyTools,
+    node("section", {class: "panel"}, heading("Evaluate client evidence", "h3"), runField, availability,
+      node("div", {class: "case-actions"}, link, assess, traceDownload), external),
+    node("section", {class: "panel"}, heading("Correlate with a scan", "h3"), scanRunField, correlateHint, correlate)], update};
 }
 
 window.addEventListener("hashchange", () => work(null, "Opening EndNext…", () => loadPage(true)));

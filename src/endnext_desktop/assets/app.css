@@ -126,3 +126,19 @@ pre { white-space: pre-wrap; }
 .profile-row + .profile-row { border-block-start: 1px solid var(--en-color-border); }
 .connect > button { margin-block-start: .75rem; }
 .connect :is(form, details) + details { margin-block-start: 1rem; }
+
+.resilience-flow { display: grid; gap: 1rem; align-items: start; }
+.resilience-flow > h2 { margin: 0; }
+.resilience-flow > .back-link { justify-self: start; }
+.resilience-flow > .panel { max-inline-size: 58rem; }
+.scenario-panel .field, .resilience-flow .proxy-status { max-inline-size: 36rem; }
+.scenario-draft:not(:empty), .scenario-sequence:not(:empty) { border-block-start: 1px solid var(--en-color-border); }
+.scenario-draft h4, .scenario-sequence h4 { margin: .875rem 0 .375rem; }
+.sequence { padding-inline-start: 1.375rem; }
+.scenario-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: 0 .875rem; }
+.scenario-steps { padding-inline-start: 1.5rem; }
+.scenario-steps > li { margin-block: .75rem; }
+.step-option { min-inline-size: 0; margin-block: .5rem; border: 1px solid var(--en-color-border); }
+.step-option .field { max-inline-size: 20rem; }
+.proxy-label { font-weight: 600; }
+.primary:disabled { background: var(--en-color-surface); color: var(--en-color-text-secondary); }
