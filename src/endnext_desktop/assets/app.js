@@ -159,8 +159,8 @@ function projectHeader() {
   return node("header", {class: "project-header"},
     node("a", {href: "#"}, "Projects"),
     heading(state.project.title, "h1"),
-    node("div", {class: "project-meta"}, code(state.project.origin || "Offline project"),
-      node("span", {}, `OpenAPI ${state.project.openapi}`), state.project.version ? node("span", {}, `Contract ${state.project.version}`) : null),
+    state.tab !== "Runs" ? node("div", {class: "project-meta"}, code(state.project.origin || "Offline project"),
+      node("span", {}, `OpenAPI ${state.project.openapi}`), state.project.version ? node("span", {}, `Contract ${state.project.version}`) : null) : null,
     node("nav", {"aria-label": "Project", class: "tabs"}, tabs.map(tab =>
       node("a", {href: `#${state.project.id}/${tabs.indexOf(tab)}`, "aria-current": tab === state.tab ? "page" : null}, tab)))
   );
@@ -496,22 +496,73 @@ function assertionRow(assertion, origin) {
     assertion.observed_type ? hint(assertion.reason) : null);
 }
 
-function reviewCase(run, item, result) {
+function operationKey(operation) {
+  return `${operation.method} ${operation.path_template}`;
+}
+
+function openOperation(operation) {
+  const key = operationKey(operation);
+  if (!state.project.operations.some(entry => entry.key === key)) return null;
+  return button("Open operation", () => {
+    state.operation = key;
+    if (!key.toLowerCase().includes(state.filter.trim().toLowerCase())) state.filter = "";
+    state.restoreOperation = true;
+    go(state.project.id, "Operations");
+  });
+}
+
+function runCase(name, attrs = {}) {
+  if (!Object.hasOwn(state.cases, name)) return null;
+  return button("Review single-case rerun", event => preparePlan(
+    state.cases[name].source === "http" ? "scan" : "suite",
+    document.querySelector("#single-plan"), event.currentTarget, [name]), attrs);
+}
+
+function reviewCase(item, result) {
   const raw = result.casesByName.get(item.name);
-  return node("details", {class: "evidence-case", open: item.assertions.some(assertion => assertion.verdict === "FAIL")},
-    node("summary", {}, pathLabel(item.operation), " · ", code(item.name), raw?.state ? ` · ${raw.state}` : "", raw?.reason && ["SKIPPED", "ERROR", "INCONCLUSIVE"].includes(raw.state) ? ` · ${caption(raw.reason)}` : ""),
+  const problem = raw?.reason && ["SKIPPED", "ERROR", "INCONCLUSIVE"].includes(raw.state);
+  return node("details", {class: "evidence-case"},
+    node("summary", {}, pathLabel(item.operation), " · ", code(item.name), raw?.state ? ` · ${raw.state}` : "",
+      problem ? ` · ${caption(raw.reason)}` : ""),
     hint(caption(item.source) + (raw?.reason ? ` · ${caption(raw.reason)}` : "")),
-    state.project.operations.some(entry => entry.key === `${item.operation.method} ${item.operation.path_template}`) ? button("Open operation", () => {
-      state.operation = `${item.operation.method} ${item.operation.path_template}`;
-      if (!state.operation.toLowerCase().includes(state.filter.trim().toLowerCase())) state.filter = "";
-      state.restoreOperation = true;
-      go(state.project.id, "Operations");
-    }) : null,
-    state.cases[item.name] ? button("Review single-case rerun", () => {
-      const display = document.querySelector("#single-plan");
-      preparePlan(state.cases[item.name].source === "http" ? "scan" : "suite", display, null, [item.name]);
-    }) : null,
+    node("div", {class: "case-actions"}, openOperation(item.operation), runCase(item.name)),
     item.assertions.map(assertion => assertionRow(assertion)));
+}
+
+function findingsFor(run, target, comparison, comparisonStatus) {
+  if (!comparison) return node("section", {class: "baseline-status"}, heading("Baseline comparison", "h3"),
+    hint("Choose a baseline to compare this run."));
+  const {changes, diff} = comparison;
+  const lead = changes.find(entry => entry.change.kind === "new_failure");
+  const remaining = changes.filter(entry => entry !== lead);
+  const counts = Object.entries(diff.counts).filter(([, count]) => count > 0);
+  function finding(entry, primary = false) {
+    const {change} = entry;
+    const evidence = entry.current ?? entry.baseline;
+    const fingerprint = change.current?.fingerprint;
+    return [
+      change.exception ? hint(`Exception ${change.exception.status} until ${change.exception.expires_on}. ${change.exception.reason}`) : null,
+      evidence ? assertionRow(evidence.assertion, evidence.case.source) : hint(`No assertion details were saved for ${change.check.rule}.`),
+      node("div", {class: "case-actions"}, runCase(change.check.case, {class: primary ? "primary" : null}), openOperation(change.check)),
+      fingerprint && change.current?.verdict === "FAIL" ? exceptionEditor(fingerprint, run, target) : null
+    ];
+  }
+  return node("section", {class: "baseline-status"},
+    heading("Baseline comparison", "h3"),
+    node("div", {class: "comparison-counts"},
+      node("strong", {}, comparisonStatus.blocking ? "Blocking regression" :
+        diff.compared_checks ? "No blocking regressions" : "No comparable checks"),
+      node("span", {}, `${diff.compared_checks} comparable checks · ${diff.counts.unverified} unverified`),
+      comparisonStatus.incomplete ? node("strong", {}, "Comparison incomplete") : null),
+    counts.length ? hint(counts.map(([kind, count]) => `${count} ${caption(kind)}${count !== 1 && kind !== "unverified" ? "s" : ""}`).join(" · ")) :
+      diff.compared_checks ? hint("No changes across the comparable checks.") : null,
+    lead ? node("article", {class: "lead-finding", "aria-label": "First new failure"},
+      node("h4", {}, "New failure", " · ", pathLabel(lead.change.check)), finding(lead, true)) : null,
+    remaining.length ? node("details", {class: "details"}, node("summary", {}, `${remaining.length} ${lead ? "other " : ""}findings`),
+      remaining.map(entry => node("details", {class: "change"},
+        node("summary", {}, caption(entry.change.kind), " · ", pathLabel(entry.change.check),
+          (entry.current ?? entry.baseline)?.assertion.field ? [" · ", code((entry.current ?? entry.baseline).assertion.field)] : null),
+        finding(entry)))) : null);
 }
 
 async function loadReview(run, target) {
@@ -523,51 +574,62 @@ async function loadReview(run, target) {
     const projectOperations = state.project.operations.length;
     const raw = result.raw;
     result.casesByName = new Map((raw.cases ?? []).map(entry => [entry.case, entry]));
-    const checkedOperations = new Set(report.cases.filter(item => item.assertions.some(assertion =>
-      ["PASS", "FAIL", "WARN"].includes(assertion.verdict))).map(item => `${item.operation.method} ${item.operation.path_template}`));
+    const recorded = new Map();
+    for (const item of report.cases) {
+      const key = operationKey(item.operation);
+      const operation = recorded.get(key) ?? {executed: false, incomplete: false};
+      for (const assertion of item.assertions) {
+        if (["PASS", "FAIL", "WARN"].includes(assertion.verdict)) operation.executed = true;
+        else operation.incomplete = true;
+      }
+      recorded.set(key, operation);
+    }
+    const checkedOperations = state.project.operations.filter(item => recorded.get(item.key)?.executed).length;
     const comparison = result.model.comparison;
-    const changes = comparison?.changes ?? [];
     const [exportField, exportType] = field("Export format", "select", {}, [
       ["evidence", "Evidence JSON"], ["html", "Standalone HTML"], ["text", "Report text"], ["markdown", "Report Markdown"],
       ...(comparison ? [["diff_json", "Comparison JSON"], ["diff_text", "Comparison text"], ["summary", "Comparison summary"]] : []),
       ...(result.observed ? [["observation", "Client observation JSON"]] : [])
-    ].map(([value,label]) => option(value,label,"evidence")));
+    ].map(([value, label]) => option(value, label, "evidence")));
     const [filterField, filter] = field("Filter evidence", "input", {type: "search"});
     const items = node("div");
+    const indexed = report.cases.map(item => [item, JSON.stringify(item).toLowerCase()]);
     function renderItems() {
       const input = filter.value.toLowerCase().trim();
-      const matches = report.cases.filter(item => !input || JSON.stringify(item).toLowerCase().includes(input));
-      items.replaceChildren(...matches.map(item => reviewCase(run, item, result)));
+      const matches = indexed.filter(([, text]) => text.includes(input));
+      items.replaceChildren(...matches.map(([item]) => reviewCase(item, result)));
       if (!matches.length) items.append(hint("No matching evidence."));
     }
     filter.addEventListener("input", renderItems);
     renderItems();
-    const rawCases = raw.cases ?? [];
-    const states = Object.entries(report.counts).map(([verdict,count]) => node("span", {"data-verdict": verdict}, `${verdict} ${count}`));
-    replace(target,
-      node("div", {class: "totals"}, states),
-      hint(`${checkedOperations.size}/${projectOperations} project operations with executed assertions in this run · ${rawCases.filter(item => item.state === "SKIPPED").length} cases skipped`),
-      coverage ? hint(`${coverage.filter(item => item.incomplete).length}/${coverage.filter(item => item.selected).length} selected operations incomplete`) :
-        raw.schema_version === "1" ? hint("This v1 report has no operation coverage.") : null,
-      raw.requests_attempted != null ? hint(`${raw.requests_sent} sent · ${raw.requests_attempted}/${raw.request_budget} attempts`) : null,
-      comparison ? node("section", {class: "panel"}, heading("Baseline comparison", "h3"),
-        hint(`${comparison.diff.compared_checks} comparable checks · ${comparison.diff.counts.unverified} unverified`),
-        changes.length ? changes.map(entry => {
-          const assertion = entry.current?.assertion ?? entry.baseline?.assertion;
-          const fingerprint = entry.change.current?.fingerprint;
-          return node("details", {class: "change", open: entry.change.kind === "new_failure"}, node("summary", {},
-            caption(entry.change.kind), " · ", code(entry.change.check.path_template), assertion?.field ? [" · ", code(assertion.field)] : null),
-            entry.change.exception ? hint(`Exception ${entry.change.exception.status} until ${entry.change.exception.expires_on}. ${entry.change.exception.reason}`) : null,
-            assertion ? assertionRow(assertion, entry.current?.case.source ?? entry.baseline?.case.source) : null,
-            state.cases[entry.change.check.case] ? button("Review single-case rerun", () => preparePlan(state.cases[entry.change.check.case].source === "http" ? "scan" : "suite",
-              document.querySelector("#single-plan"), null, [entry.change.check.case])) : null,
-            fingerprint ? exceptionEditor(fingerprint, run, target) : null);
-        }) : hint("No changes across the comparable checks.")) : hint("Choose a baseline to compare this run."),
+    const scanCoverage = run.kind === "scan" && raw.schema_version !== "1" ? [...recorded.values()] : null;
+    const scope = coverage || scanCoverage;
+    const denominator = coverage ? coverage.filter(item => item.selected).length : scanCoverage?.length;
+    const scopeLabel = coverage ? "selected" : "recorded";
+    const totals = Object.entries(report.counts);
+    const verdicts = counts => node("div", {class: "totals"}, counts.map(([verdict, count]) =>
+      node("span", {"data-verdict": verdict}, `${verdict} ${count}`)));
+    const execution = node("section", {class: "run-coverage", "aria-label": "Observed outcomes and coverage"},
+      heading("Observed outcomes", "h3"),
+      totals.some(([, count]) => count) ? verdicts(totals.filter(([, count]) => count)) : hint("No assertions recorded."),
+      node("p", {}, `${checkedOperations}/${projectOperations} project operations with executed assertions in this run`),
+      scope ? node("p", {}, `${scope.filter(item => item.executed).length}/${denominator} ${scopeLabel} operations with executed checks · ${scope.filter(item => item.incomplete).length}/${denominator} ${scopeLabel} operations incomplete`) :
+        hint(raw.schema_version === "1" ? "This v1 report has no operation coverage." : "Operation coverage was not saved in this report."));
+    const findings = findingsFor(run, target, comparison, result.comparison_status);
+    replace(target, comparison ? [findings, execution] : [execution, findings],
       node("div", {id: "single-plan", tabindex: "-1"}),
       node("section", {}, heading("Case evidence", "h3"), filterField, items),
-      form({label: "Download export", async run() {
-        download(await projectApi("export", {run: state.run, format: exportType.value}));
-      }}, exportField));
+      node("details", {class: "details"}, node("summary", {}, "Run details"),
+        node("dl", {class: "metadata"}, node("dt", {}, "Exact start time"), node("dd", {}, code(run.started)),
+          run.environment ? [node("dt", {}, "Environment"), node("dd", {}, code(run.environment + (run.prefix ?? "")))] : null,
+          raw.requests_attempted != null ? [node("dt", {}, "Transport"),
+            node("dd", {}, `${raw.requests_sent} sent · ${raw.requests_attempted}/${raw.request_budget} attempts`)] : null,
+          node("dt", {}, "Cases skipped"), node("dd", {}, (raw.cases ?? []).filter(item => item.state === "SKIPPED").length)),
+        verdicts(totals.filter(([, count]) => !count))),
+      node("details", {class: "details"}, node("summary", {}, "Export evidence"),
+        form({label: "Download export", async run() {
+          download(await projectApi("export", {run: state.run, format: exportType.value}));
+        }}, exportField)));
   });
 }
 
@@ -582,43 +644,61 @@ function exceptionEditor(fingerprint, selectedRun, target) {
 
 }
 
+const runDate = new Intl.DateTimeFormat(undefined, {dateStyle: "medium", timeStyle: "short"});
+
+function runLabel(run) {
+  return `${runDate.format(new Date(run.started))} · ${run.scope} · ${run.id.slice(-6)}`;
+}
+
 function runsView() {
   const current = state.runs.find(run => run.id === state.run) ?? state.runs[0];
   if (current) state.run = current.id;
   const detail = node("div", {class: "operation-detail"});
   const [reportField, reportFile] = fileField("Saved evidence report", ".json");
+  async function setBaseline(id) {
+    await projectApi("settings", {baseline: id});
+    state.project.baseline = id;
+    render();
+    focusHeading(".operation-detail h2");
+  }
   if (current) {
     const result = node("div");
     const terminal = !["running", "cancelling"].includes(current.state);
-    detail.append(node("div", {class: "run-summary"}, heading("Run evidence"), hint(`${current.started} · ${current.state} · ${current.scope}`),
-      current.environment ? node("p", {}, code(current.environment)) : null,
+    detail.append(node("section", {class: "run-summary"}, heading("Run evidence"),
+      node("div", {class: "run-state"}, node("strong", {}, caption(current.state)),
+        node("span", {}, current.scope), node("time", {datetime: current.started}, runDate.format(new Date(current.started)))),
       current.error ? hint(current.error) : null,
-      current.state !== "complete" && terminal ? hint("This run is partial. Evidence covers only cases recorded before it stopped.") : null,
+      ["cancelled", "timed out", "interrupted"].includes(current.state) ?
+        node("p", {class: "partial-run"}, "Partial run. Evidence covers cases recorded before it stopped.") : null,
       current.state === "running" ? button("Cancel run", event => work(event.currentTarget, "Cancelling…", async () => {
         await projectApi("cancel", {run: current.id});
         await refreshRuns();
-      })) : null,
-      terminal && current.state !== "error" ? button(state.project.baseline === current.id ? "Remove baseline" : "Use as baseline", event =>
-        work(event.currentTarget, "Saving baseline…", async () => {
-          const id = state.project.baseline === current.id ? "" : current.id;
-          await projectApi("settings", {baseline: id});
-          state.project.baseline = id;
-          render();
-          focusHeading(".operation-detail h2");
-        })) : null,
-      result));
-    if (terminal && current.state !== "error") setTimeout(() => loadReview(current, result), 0);
-    else if (!terminal) result.append(hint("The run continues if you reload this page."));
+      })) : null, result));
+    if (current.has_evidence) setTimeout(() => loadReview(current, result), 0);
+    else if (terminal) result.append(hint("No evidence was recorded for this run."));
+    else result.append(hint("The run continues if you reload this page."));
   } else detail.append(heading("Run evidence"), hint("Run a case or import a saved evidence report."));
-  return node("div", {class: "workbench"},
-    node("aside", {class: "inventory", "aria-label": "Run history"}, heading("History"),
-      state.runs.map(run => node("a", {class: "operation-row", href: `#${state.project.id}/1/${run.id}`, "aria-current": run.id === state.run ? "page" : null},
-        code(run.started), node("span", {}, `${run.state} · ${run.scope}${run.id === state.project.baseline ? " · Baseline" : ""}`))),
+  const [historyField, history] = field("Open a run", "select", {}, state.runs.map(run => option(
+    run.id, runLabel(run) + (run.id === state.project.baseline ? " · Baseline" : ""), state.run)));
+  history.addEventListener("change", () => go(state.project.id, "Runs", history.value));
+  const saved = state.runs.filter(run => run.has_evidence);
+  const [baselineField, baseline] = field("Baseline run", "select", {}, [
+    option("", "No baseline selected", state.project.baseline),
+    ...saved.map(run => option(run.id, runLabel(run), state.project.baseline))
+  ]);
+  const previous = state.runs[state.runs.findIndex(run => run.id === state.run) + 1];
+  return node("div", {class: "runs-layout"}, detail,
+    node("aside", {class: "run-tools", "aria-label": "Run history and baseline"},
+      current?.has_evidence ? button(state.project.baseline === current.id ? "Remove baseline" : "Use as baseline", event =>
+        work(event.currentTarget, "Saving baseline…", () => setBaseline(state.project.baseline === current.id ? "" : current.id))) : null,
+      node("details", {}, node("summary", {}, "Run history and baseline"),
+        state.runs.length ? historyField : null,
+        previous ? node("p", {}, node("a", {href: `#${state.project.id}/1/${previous.id}`}, "Open previous run")) : null,
+        saved.length ? form({label: "Save baseline", run: () => setBaseline(baseline.value)}, baselineField) : null),
       node("details", {}, node("summary", {}, "Import evidence"), form({label: "Import report", async run() {
         const result = await projectApi("import-report", {document: await read(reportFile.files[0])});
         go(state.project.id, "Runs", result.id);
-      }}, reportField))),
-    detail);
+      }}, reportField))));
 }
 
 function settingsView() {

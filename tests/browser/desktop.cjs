@@ -78,7 +78,7 @@ async function flow(engine, service) {
   let desktop = await start(data);
   const browser = await engine.launch();
   try {
-    const context = await browser.newContext({viewport: {width: 1440, height: 1000}, colorScheme: "light", acceptDownloads: true});
+    const context = await browser.newContext({viewport: {width: 1440, height: 900}, colorScheme: "light", acceptDownloads: true});
     const page = await context.newPage();
     page.setDefaultTimeout(18000);
     page.on("pageerror", error => console.error(error));
@@ -97,6 +97,7 @@ async function flow(engine, service) {
     await verifyBudget(page);
     await accessibility(page);
     await runLive(page);
+    await page.getByText("Run details", {exact: true}).click();
     await visible(page.getByText("1 sent · 1/20 attempts"));
     await visible(page.getByText("path parameters missing or invalid", {exact: false}).first());
     await operations.click();
@@ -105,6 +106,7 @@ async function flow(engine, service) {
     await page.getByLabel("id (path, required)").fill("sample");
     await page.getByRole("button", {name: "Save case"}).click();
     await runLive(page);
+    await page.getByText("Run details", {exact: true}).click();
     await visible(page.getByText("2 sent · 2/20 attempts"));
     await page.getByRole("button", {name: "Use as baseline"}).click();
     await visible(page.getByText("8 comparable checks", {exact: false}));
@@ -118,12 +120,17 @@ async function flow(engine, service) {
     await visible(page.getByText("The schema expects integer. The observed JSON type is string.", {exact: true}).first());
     await accessibility(page);
     for (const width of [375, 768, 1440]) {
-      await page.setViewportSize({width, height: 1000});
+      await page.setViewportSize({width, height: width === 375 ? 800 : 900});
       await page.emulateMedia({colorScheme: width === 768 ? "light" : "dark"});
       const hasOverflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
       assert.equal(hasOverflow, false, `overflow at width ${width}`);
-      if (width === 375) await accessibility(page);
+      await page.evaluate(() => window.scrollTo(0, 0));
       await page.screenshot({path: path.join(shots, `${engine.name()}-regression-${width}.png`)});
+      if (width !== 768) {
+        const field = await page.getByRole("article", {name: "First new failure"}).getByText("/quantity", {exact: true}).boundingBox();
+        assert.ok(field && field.y + field.height < (width === 375 ? 800 : 900), `regression field visible at ${width}px: ${JSON.stringify(field)}`);
+      }
+      if (width === 375) await accessibility(page);
     }
 
     await operations.click();
@@ -138,6 +145,7 @@ async function flow(engine, service) {
     await page.getByRole("navigation", {name: "Project"}).getByRole("link", {name: "Runs"}).click();
     await visible(page.getByRole("heading", {name: "Case evidence"}));
 
+    await page.getByText("Export evidence", {exact: true}).click();
     const download = page.waitForEvent("download");
     await page.getByLabel("Export format").selectOption("html");
     await page.getByRole("button", {name: "Download export"}).click();
@@ -156,6 +164,7 @@ async function flow(engine, service) {
     await visible(page.getByText("single case", {exact: false}).first());
     await visible(page.getByRole("heading", {name: "Case evidence"}));
     await visible(page.getByText("4 comparable checks", {exact: false}));
+    await verifyIncompleteRegression(page);
     await verifyOfflineAndResilience(page, desktop.url, engine.name());
     if (engine.name() === "chromium") await verifyMeasured(page, desktop.url);
     await verifyPerformance(page, engine.name());
@@ -201,6 +210,25 @@ async function verifyBudget(page) {
     await navigation.getByRole("link", {name: "Operations"}).click();
     await visible(page.getByText(`2 selected · ${budget ? "1 planned request" : "0 planned requests"} · budget ${budget}`, {exact: true}));
   }
+}
+
+async function verifyIncompleteRegression(page) {
+  const nav = page.getByRole("navigation", {name: "Project"});
+  await nav.getByRole("link", {name: "Project settings"}).click();
+  await page.getByLabel("Request budget").fill("1");
+  await page.getByRole("button", {name: "Save scope"}).click();
+  await visible(page.getByText("Execution scope saved.", {exact: true}));
+  await nav.getByRole("link", {name: "Operations"}).click();
+  await runLive(page);
+  await visible(page.getByText("Blocking regression", {exact: true}));
+  await visible(page.getByText("Comparison incomplete", {exact: true}));
+  await visible(page.getByText("1/2 recorded operations with executed checks · 1/2 recorded operations incomplete", {exact: true}));
+  await visible(page.getByText("4 comparable checks · 4 unverified", {exact: true}));
+  await page.getByText("Run history and baseline", {exact: true}).click();
+  await visible(page.getByLabel("Baseline run"));
+  await page.getByRole("link", {name: "Open previous run", exact: true}).click();
+  await visible(page.getByRole("heading", {name: "Case evidence"}));
+  await visible(page.getByText("single case", {exact: true}));
 }
 
 async function verifyOfflineAndResilience(page, url, engine) {
