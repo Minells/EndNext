@@ -355,6 +355,11 @@ def test_resilience_editor_seed_measurement_assessment_correlation(desk, demo):
     assert first == call(
         "resilience/generate", scenario=template, seed="9007199254740993"
     )
+    inspected = call("resilience/inspect", scenario=template)
+    assert inspected["template"] is True
+    assert len(inspected["editor"]["steps"][0]["alternatives"]) == 2
+    with pytest.raises(InputError, match="scenario name already exists"):
+        call("resilience/scenario", scenario=first["text"], save=True, create=True)
     simulated = json.loads(
         call("resilience/simulate", scenario=first["text"], client="retry")["text"]
     )

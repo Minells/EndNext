@@ -4,10 +4,12 @@ const view = document.querySelector("#view");
 const message = document.querySelector("#message");
 const session = document.querySelector('meta[name="endnext-session"]').content;
 const state = {project: null, cases: {}, runs: [], tab: "Operations", operation: "", filter: "", run: "", selected: new Set(), review: null};
-const tabs = ["Operations", "Runs", "Resilience", "Project settings"];
+const tabs = ["Operations", "Runs", "Resilience", "Project settings", "Import / Export"];
 let fieldIndex = 0;
 let poll = 0;
 let pageEpoch = 0;
+const planRequests = new WeakMap();
+const fieldFeedback = new WeakMap();
 
 function node(tag, attrs = {}, ...children) {
   const element = document.createElement(tag);
@@ -62,9 +64,45 @@ async function work(control, pending, fn) {
 }
 
 function field(label, tag, attrs = {}, children = []) {
-  const id = `field-${++fieldIndex}`;
-  const control = node(tag, {id, ...attrs}, children);
-  return [node("div", {class: "field"}, node("label", {for: id}, label), control), control];
+  const id = attrs.id ?? `field-${++fieldIndex}`;
+  const control = node(tag, {id, "aria-invalid": "false", ...attrs}, children);
+  const error = node("p", {id: `${id}-error`, class: "field-error", hidden: true});
+  fieldFeedback.set(control, error);
+  control.addEventListener("input", () => setFieldError(control, ""));
+  control.addEventListener("invalid", () => setFieldError(control, control.validationMessage));
+  return [node("div", {class: "field"}, node("label", {for: id}, label), control, error), control];
+}
+
+function setFieldError(control, text) {
+  const error = fieldFeedback.get(control);
+  const descriptions = (control.getAttribute("aria-describedby") ?? "").split(" ").filter(id => id && id !== error.id);
+  if (text) descriptions.push(error.id);
+  if (descriptions.length) control.setAttribute("aria-describedby", descriptions.join(" "));
+  else control.removeAttribute("aria-describedby");
+  control.setAttribute("aria-invalid", String(Boolean(text)));
+  error.textContent = text;
+  error.hidden = !text;
+}
+
+function fieldHint(container, control, text) {
+  const description = node("p", {id: `${control.id}-hint`, class: "quiet"}, text);
+  container.append(description);
+  control.setAttribute("aria-describedby", description.id);
+}
+
+function fieldProblem(control, text) {
+  setFieldError(control, text);
+  control.focus();
+}
+
+async function inField(control, action) {
+  try {
+    return await action();
+  } catch (error) {
+    if (/^(EndNext could not|Failed to fetch|Load failed|NetworkError)/i.test(error.message)) throw error;
+    fieldProblem(control, error.message);
+    return null;
+  }
 }
 
 function form(action, ...body) {
@@ -118,22 +156,32 @@ function focusHeading(selector = "#view h1") {
 
 async function home() {
   const projects = await api("projects");
-  const [addressField, address] = field("Local service URL", "input", {type: "url", required: true, placeholder: "http://127.0.0.1:8000/docs", autocomplete: "off", spellcheck: "false"});
-  const connect = form({label: "Connect API", pending: "Finding and checking the OpenAPI contract…", async run() {
-    const project = await api("connect", {address: address.value});
-    go(project.id);
+  const [addressField, address] = field("Local service URL", "input", {type: "url", required: true, placeholder: "http://127.0.0.1:8000", autocomplete: "off", spellcheck: "false"});
+  fieldHint(addressField, address, "Enter the service root, Swagger docs URL, or OpenAPI schema URL.");
+  let schemaOnly = false;
+  const alternate = button("Use explicit schema URL", () => {
+    schemaOnly = !schemaOnly;
+    addressField.querySelector("label").textContent = schemaOnly ? "OpenAPI schema URL" : "Local service URL";
+    connect.querySelector("[type=submit]").textContent = schemaOnly ? "Connect schema" : "Connect API";
+    alternate.textContent = schemaOnly ? "Try service discovery" : "Use explicit schema URL";
+    setFieldError(address, "");
+    address.focus();
+  }, {hidden: true});
+  const connect = form({label: "Connect API", pending: "Checking the OpenAPI contract…", async run() {
+    const project = await inField(address, () => api("connect", {address: address.value, schema_only: schemaOnly}));
+    if (project) go(project.id);
+    else alternate.hidden = false;
   }}, addressField);
-  const [schemaField, schema] = field("OpenAPI schema URL", "input", {type: "url", required: true, autocomplete: "off", spellcheck: "false"});
   const [uploadField, upload] = fileField("OpenAPI file", ".json,.yaml,.yml");
-  const recovery = node("details", {}, node("summary", {}, "Use a schema URL or import a file"),
-    form({label: "Connect schema", pending: "Checking the OpenAPI contract…", async run() {
-      go((await api("connect", {address: schema.value, schema_only: true})).id);
-    }}, schemaField),
+  upload.required = true;
+  const offline = node("details", {class: "details"}, node("summary", {}, "Import OpenAPI file"),
     form({label: "Import OpenAPI", async run() {
       const file = upload.files[0];
-      go((await api("connect", {document: await read(file), extension: /\.ya?ml$/i.test(file.name) ? "yaml" : "json"})).id);
-    }}, uploadField)
-  );
+      const project = await inField(upload, async () => api("connect", {
+        document: await read(file), extension: /\.ya?ml$/i.test(file.name) ? "yaml" : "json"
+      }));
+      if (project) go(project.id);
+    }}, uploadField));
   const recent = projects.length ? node("section", {class: "projects", "aria-labelledby": "recent-title"},
     node("h2", {id: "recent-title"}, "Recent projects"),
     projects.map(item => node("article", {class: "project-row"},
@@ -146,7 +194,7 @@ async function home() {
     ))
   ) : null;
   view.replaceChildren(node("div", {class: "home"}, recent, node("section", {class: "connect", "aria-labelledby": "connect-title"},
-    node("h1", {id: "connect-title"}, "Connect an API"), connect, recovery
+    node("h1", {id: "connect-title"}, "Connect an API"), connect, alternate, offline
   )));
 }
 
@@ -158,114 +206,243 @@ function projectHeader() {
   return node("header", {class: "project-header"},
     node("a", {href: "#"}, "Projects"),
     heading(state.project.title, "h1"),
-    node("div", {class: "project-meta"}, code(state.project.origin || "Offline project"),
-      node("span", {}, `OpenAPI ${state.project.openapi}`), state.project.version ? node("span", {}, `Contract ${state.project.version}`) : null),
+    state.tab !== "Runs" ? node("div", {class: "project-meta"}, !state.project.origin ? code("Offline project") : null,
+      node("span", {}, `OpenAPI ${state.project.openapi}`), state.project.version ? node("span", {}, `Contract ${state.project.version}`) : null) : null,
     node("nav", {"aria-label": "Project", class: "tabs"}, tabs.map(tab =>
       node("a", {href: `#${state.project.id}/${tabs.indexOf(tab)}`, "aria-current": tab === state.tab ? "page" : null}, tab)))
   );
 }
 
-function currentCases() {
-  return Object.values(state.cases).filter(item => item.operation === state.operation);
+function securityFor(operation) {
+  const inherited = operation.declared_security == null;
+  const requirements = operation.declared_security ?? state.project.security ?? [];
+  const anonymous = !requirements.length || requirements.some(item => !Object.keys(item).length);
+  return {requirements, anonymous, source: inherited ?
+    (state.project.security == null ? "No security declaration" : "Inherited from the contract") :
+    "Declared on this operation"};
 }
 
 function prerequisite(item, operation) {
-  if (item.source === "fixture") return item.fixture ? "Imported response" : "Fixture missing";
-  if (item.auth_profile && !state.sessionProfiles.includes(item.auth_profile)) return "Session credential required";
+  if (item.source === "fixture") return item.fixture ?
+    {text: "Response attached", ready: true, action: "Edit case"} :
+    {text: "Response missing", action: "Attach response"};
+  if ((item.auth_profile && !state.sessionProfiles.includes(item.auth_profile)) ||
+      (!item.auth_profile && !securityFor(operation).anonymous)) {
+    return {text: "Credential required", action: "Connect credential", credential: true};
+  }
   const missing = operation.parameters.filter(parameter => parameter.required && !String(
     item[`${parameter.location}_parameters`]?.[parameter.name] ?? "").length);
-  if (missing.length) return `Needs ${missing.map(parameter => parameter.name).join(", ")}`;
-  if (!item.expected_status && !item.auth_profile) return "Choose expected status";
-  return "Ready for review";
+  if (missing.length) return {text: `Needs ${missing.map(parameter => parameter.name).join(", ")}`,
+    action: `Set ${missing.map(parameter => parameter.name === "id" ? "item ID" : parameter.name).join(", ")}`};
+  if (!item.expected_status && !item.auth_profile) return {text: "Expected status required", action: "Choose expected status"};
+  return {text: "Ready to review", ready: true, action: "Edit case"};
 }
 
 function renderOperations() {
   const [searchField, search] = field("Filter operations", "input", {type: "search", value: state.filter});
   const list = node("div", {class: "operations-list"});
+  const count = node("p", {class: "quiet", role: "status"});
   const detail = node("div", {class: "operation-detail"});
+  const display = node("div", {id: "plan-display", tabindex: "-1"});
+  const summary = node("p", {class: "plan-summary", role: "status"});
+  const operations = state.project.operations;
+  let visible = [];
+  let selectionVersion = 0;
+  let summaryTimer;
+  let editing = false;
+  const entriesFor = key => Object.values(state.cases).filter(entry => entry.operation === key);
+  const mode = state.project.origin ? "scan" : "suite";
+
+  function markCurrent() {
+    for (const row of list.children) {
+      if (row.dataset.key === state.operation) row.setAttribute("aria-current", "true");
+      else row.removeAttribute("aria-current");
+    }
+  }
+
+  function edit(item, entry, trigger) {
+    editing = true;
+    const returnAction = trigger.dataset.action;
+    caseEditor(item, entry, detail, (saved = false) => {
+      editing = false;
+      showList();
+      showDetail();
+      if (saved) updateSelection();
+      const controls = [...detail.querySelectorAll("[data-action]")];
+      (controls.find(control => control.dataset.action === (saved || returnAction)) ??
+        controls.find(control => control.dataset.action === returnAction))?.focus();
+    });
+  }
+
+  function rowStatus(item) {
+    const cases = entriesFor(item.key);
+    if (!cases.length) return "Attach response";
+    const statuses = cases.map(entry => prerequisite(entry, item));
+    if (statuses.length === 1) return statuses[0].ready ? statuses[0].text : statuses[0].action;
+    const ready = statuses.filter(status => status.ready).length;
+    return `${ready} ready · ${cases.length - ready} need input`;
+  }
+
   function showList() {
     const query = state.filter.trim().toLowerCase();
-    list.replaceChildren(...state.project.operations.filter(item => item.key.toLowerCase().includes(query)).map(item =>
-      button(pathLabel(item.operation), () => {
-        state.operation = item.key;
-        for (const row of list.children) row.removeAttribute("aria-current");
-        const selected = [...list.children].find(row => row.dataset.key === state.operation);
-        selected?.setAttribute("aria-current", "true");
-        showDetail();
-      }, {class: "operation-row", "data-key": item.key, "aria-current": item.key === state.operation ? "true" : null})
-    ));
-    if (!list.children.length) list.append(hint("No matching operations."));
+    visible = operations.filter(item => item.key.toLowerCase().includes(query));
+    if (!visible.some(item => item.key === state.operation)) state.operation = visible[0]?.key ?? "";
+    count.textContent = `${visible.length} of ${operations.length} operations`;
+    list.replaceChildren(...visible.map(item => button([pathLabel(item.operation),
+      node("span", {class: "row-status"}, rowStatus(item))], () => {
+      if (item.key === state.operation && !editing) return;
+      state.operation = item.key;
+      editing = false;
+      markCurrent();
+      showDetail();
+    }, {class: "operation-row", "data-key": item.key})));
+    markCurrent();
   }
+
   function showDetail() {
-    const item = state.project.operations.find(entry => entry.key === state.operation);
-    if (!item) return detail.replaceChildren(hint("Choose an operation to see its cases and evidence."));
+    const item = visible.find(entry => entry.key === state.operation);
+    if (!item) {
+      replace(detail, heading("No matching operations"), button("Clear filter", () => {
+        search.value = "";
+        applyFilter();
+        search.focus();
+      }));
+      return;
+    }
+    const cases = entriesFor(item.key);
     const evidence = state.lastEvidence?.model?.results?.filter(entry =>
       `${entry.case.operation.method} ${entry.case.operation.path_template}` === item.key) ?? [];
-    const missingEvidence = evidence.length === 0 || evidence.every(entry => ["SKIPPED", "ERROR", "INCONCLUSIVE"].includes(entry.assertion.verdict));
+    const missingEvidence = !evidence.some(entry => ["PASS", "FAIL", "WARN"].includes(entry.assertion.verdict));
+    const security = securityFor(item);
+    const declared = Object.entries(item.response_media_types);
+    const editButton = (label, entry, attrs = {}) => button(label, event => edit(item, entry, event.currentTarget),
+      {"data-action": entry.name || entry.source, ...attrs});
     replace(detail,
       node("h2", {}, pathLabel(item.operation)),
-      node("dl", {class: "metadata"}, node("dt", {}, "Declared responses"),
-        node("dd", {}, Object.entries(item.response_media_types).map(([status, types]) => node("div", {}, code(status), " ", types.join(", ")))),
-        node("dt", {}, "Declared security"), node("dd", {}, code(JSON.stringify(item.declared_security ?? state.project.security ?? [])))),
+      node("p", {class: "quiet"}, security.anonymous ? "Anonymous requests allowed by contract" : "Authentication required by contract",
+        declared.length ? [" · HTTP ", declared.map(([status]) => status).join(", ")] : null),
       node("div", {class: "junction"},
         node("section", {class: "contract-side"},
           heading("Cases", "h3"),
-          currentCases().map(entry => {
+          !cases.length ? hint("No cases configured for this operation.") : null,
+          cases.map(entry => {
             const [select] = checkbox(`Select ${entry.name}`, {checked: state.selected.has(entry.name), onchange: event => {
               if (event.currentTarget.checked) state.selected.add(entry.name);
               else state.selected.delete(entry.name);
-              selectionCount.textContent = `${state.selected.size} selected`;
+              updateSelection();
             }});
-            return node("article", {class: "case-row"}, select, hint(prerequisite(entry, item)),
-              button("Edit case", () => caseEditor(item, entry, detail, showDetail)),
-              button("Review this case", event => preparePlan(entry.source === "http" ? "scan" : "suite",
-                document.querySelector("#plan-display"), event.currentTarget, [entry.name])),
-              entry.source === "fixture" && entry.fixture ? button("Check attached response", event => work(event.currentTarget, "Checking fixture…", async () => {
-                const run = await projectApi("run", {kind: "check", cases: [entry.name]});
-                go(state.project.id, "Runs", run.id);
-              })) : null);
+            const readiness = prerequisite(entry, item);
+            const needsProfile = readiness.credential && (entry.auth_profile || !state.project.profiles.length);
+            const action = needsProfile ? button(readiness.action, () => openProfiles(entry.auth_profile)) :
+              editButton(readiness.action, entry);
+            return node("article", {class: "case-row"}, select, hint(readiness.text),
+              node("div", {class: "case-actions"}, action,
+                needsProfile ? editButton("Edit case", entry) : null,
+                readiness.ready ? button("Review this case", event => preparePlan(entry.source === "http" ? "scan" : "suite",
+                  display, event.currentTarget, [entry.name])) : null,
+                entry.source === "fixture" && entry.fixture ? button("Check attached response", event => work(event.currentTarget, "Checking fixture…", async () => {
+                  const run = await projectApi("run", {kind: "check", cases: [entry.name]});
+                  go(state.project.id, "Runs", run.id);
+                })) : null));
           }),
-          node("div", {class: "actions"}, button("Add live case", () => caseEditor(item, {source: "http"}, detail, showDetail), {disabled: !state.project.origin || item.operation.method !== "GET"}),
-            button("Add offline case", () => caseEditor(item, {source: "fixture"}, detail, showDetail)))),
-        node("section", {class: "evidence-side"},
-          heading("Latest evidence", "h3"),
-          missingEvidence ? hint("This operation still needs verification evidence.") : null,
-          evidence.length ? evidence.map(entry => assertionRow(entry.assertion)) : null)
-      )
+          node("div", {class: "actions"},
+            !cases.some(entry => entry.source === "fixture" && !entry.fixture) ? editButton("Attach response", {source: "fixture"}) : null,
+            state.project.origin && item.operation.method === "GET" ? editButton("Add live case", {source: "http"}) : null)),
+        node("section", {class: "evidence-side"}, heading("Latest evidence", "h3"),
+          missingEvidence ? hint("No executed checks recorded for this operation.") : null,
+          evidence.map(entry => assertionRow(entry.assertion))) ),
+      node("details", {class: "details"}, node("summary", {}, "Contract details"),
+        node("dl", {class: "metadata"}, node("dt", {}, "Declared responses"),
+          node("dd", {}, declared.length ? declared.map(([status, types]) => node("div", {}, code(status), " ", types.join(", "))) : "None"),
+          node("dt", {}, "Declared security"),
+          node("dd", {}, security.source, node("div", {}, code(JSON.stringify(security.requirements))))))
     );
   }
-  search.addEventListener("input", () => { state.filter = search.value; showList(); });
-  const selectionCount = node("span", {class: "quiet"}, `${state.selected.size} selected`);
-  const request = state.repeat;
-  const empty = node("div", {id: "plan-display", tabindex: "-1"});
+
+  function applyFilter() {
+    const previous = state.operation;
+    state.filter = search.value;
+    showList();
+    if (state.operation !== previous) {
+      editing = false;
+      showDetail();
+    }
+  }
+
+  function updateSelection() {
+    const version = ++selectionVersion;
+    clearTimeout(summaryTimer);
+    planRequests.delete(display);
+    display.replaceChildren();
+    const names = planCases(mode, [...state.selected]);
+    const selected = `${state.selected.size} selected`;
+    const budget = `budget ${mode === "scan" ? state.project.budget : "offline"}`;
+    if (reviewLive) reviewLive.disabled = !state.selected.size;
+    reviewOffline.disabled = !planCases("suite", [...state.selected]).length;
+    summary.textContent = `${selected} · ${names.length ? "checking planned requests…" : "0 requests"} · ${budget}`;
+    if (!names.length) return;
+    summaryTimer = setTimeout(async () => {
+      if (!summary.isConnected || version !== selectionVersion) return;
+      try {
+        const plan = await projectApi("plan", {kind: mode, cases: names, summary: true});
+        if (summary.isConnected && version === selectionVersion) {
+          summary.textContent = `${selected} · ${plan.requests_planned} planned request${plan.requests_planned === 1 ? "" : "s"} · ${budget}`;
+        }
+      } catch (error) {
+        if (summary.isConnected && version === selectionVersion) summary.textContent = `${selected} · ${error.message} · ${budget}`;
+      }
+    }, 180);
+  }
+
+  function reviewSelection(kind, event) {
+    const version = selectionVersion;
+    preparePlan(kind, display, event.currentTarget, [...state.selected], () => version === selectionVersion);
+  }
+  search.addEventListener("input", applyFilter);
+  const reviewLive = mode === "scan" ? button("Review live run", event => reviewSelection("scan", event), {class: "primary"}) : null;
+  const reviewOffline = button("Review offline suite", event => reviewSelection("suite", event), {class: mode === "suite" ? "primary" : null});
   const runBar = node("div", {class: "run-bar"},
-    node("div", {}, node("strong", {}, "Execution environment"), node("div", {}, code(state.project.origin ? state.project.origin + state.project.prefix : "Offline fixtures"))),
-    selectionCount,
-    state.project.origin ? button("Review live run", event => preparePlan("scan", empty, event.currentTarget), {class: "primary"}) : null,
-    button("Review offline suite", event => preparePlan("suite", empty, event.currentTarget), {class: !state.project.origin ? "primary" : null}),
+    node("div", {}, node("strong", {}, "Execution environment"), node("div", {}, code(state.project.origin ? state.project.origin + state.project.prefix : "Offline fixtures")), summary),
+    reviewLive, reviewOffline,
     activeRun() ? button("View active run", () => go(state.project.id, "Runs", activeRun().id)) : null);
   if (state.project.review_digest) runBar.prepend(hint("The contract changed. Review saved cases in this revision before running."));
   showList();
   showDetail();
-  if (request) {
+  updateSelection();
+  state.refreshOperationEvidence = () => {
+    if (!editing && !detail.contains(document.activeElement)) showDetail();
+  };
+  if (state.repeat) {
+    const kind = state.repeat.kind === "suite" ? "suite" : "scan";
     state.repeat = null;
-    setTimeout(() => preparePlan(request.kind === "suite" ? "suite" : "scan", empty, null), 0);
+    const version = selectionVersion;
+    setTimeout(() => preparePlan(kind, display, null, [...state.selected], () => version === selectionVersion), 0);
   }
-  return node("section", {}, runBar, empty,
-    node("div", {class: "workbench"}, node("aside", {class: "inventory", "aria-label": "Operation inventory"}, searchField,
-      hint(`${state.project.operations.length} operations`), list), detail));
+  return node("section", {}, runBar, display,
+    node("div", {class: "workbench"}, node("aside", {class: "inventory", "aria-label": "Operation inventory"}, searchField, count, list), detail));
 }
 
-async function preparePlan(kind, display, control, names = [...state.selected]) {
+function planCases(kind, names) {
+  return kind === "suite" ? names.filter(name => state.cases[name]?.source === "fixture") : names;
+}
+
+async function preparePlan(kind, display, control, names = [...state.selected], isCurrent = () => true) {
+  const request = Symbol();
+  planRequests.set(display, request);
+  const current = () => display.isConnected && planRequests.get(display) === request && isCurrent();
   await work(control, "Checking selection and budget…", async () => {
-    const requested = kind === "suite" ? names.filter(name => state.cases[name]?.source === "fixture") : names;
-    const plan = await projectApi("plan", {cases: requested, kind});
-    if (!display.isConnected) return;
+    const requested = planCases(kind, names);
+    const plan = await projectApi("plan", {cases: requested, kind}).catch(error => {
+      if (current()) throw error;
+    });
+    if (!plan) return;
+    if (!current()) return;
     const target = state.project.origin + state.project.prefix;
     const [authorization, approved] = checkbox(`I authorize the listed GET requests to ${target}`, {required: true});
 
     const [proxyField, useProxy] = checkbox("Associate this request with the running resilience proxy");
     const proxy = kind === "scan" && plan.requests_planned === 1 ? await projectApi("resilience/proxy-status").catch(() => null) : null;
+    if (!current()) return;
     const formNode = form({label: kind === "scan" ? "Run selected cases" : "Run offline suite", pending: "Starting run…", async run() {
       const run = await projectApi("run", {kind, cases: requested, authorized: kind === "scan" && approved.checked, use_proxy: useProxy.checked, ticket: plan.ticket});
       go(state.project.id, "Runs", run.id);
@@ -289,74 +466,213 @@ async function preparePlan(kind, display, control, names = [...state.selected]) 
   });
 }
 
+function suggestedCaseName(operation, source) {
+  const prefix = source === "http" ? "live" : "response";
+  const slug = operation.key.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/-$/, "");
+  const base = `${prefix}-${slug}`.slice(0, 120);
+  let name = base;
+  for (let suffix = 2; Object.hasOwn(state.cases, name); suffix++) name = `${base}-${suffix}`;
+  return name;
+}
+
+function openProfiles(profile = "") {
+  state.openCredential = profile;
+  go(state.project.id, "Project settings");
+}
+
 function caseEditor(operation, entry, detail, done) {
   const editing = Boolean(entry.name);
-  const [nameField, name] = field("Case name", "input", {required: true, value: entry.name, readOnly: editing || null, pattern: "[a-zA-Z0-9][a-zA-Z0-9_.\\-]{0,127}"});
-  if (editing) name.readOnly = true;
-  const source = entry.source;
-  const parameterFields = operation.parameters.map(parameter => {
-    const previous = entry[`${parameter.location}_parameters`]?.[parameter.name];
-    const [container, input] = field(`${parameter.name} (${parameter.location}${parameter.required ? ", required" : ""})`, "input",
-      {value: previous ?? parameter.example ?? "", autocomplete: "off"});
-    if (previous == null && parameter.example != null) container.append(hint("Contract example. Confirm it works with your service."));
-    return {container, input, parameter};
+  const live = entry.source === "http";
+  const title = editing ? (live ? "Edit live case" : "Edit response case") : live ? "Add live case" : "Attach response";
+  const back = button("Back to cases", () => done());
+  const show = content => replace(detail, node("h2", {}, pathLabel(operation.operation)), heading(title, "h3"), content, back);
+  if (!entry.fixture) {
+    edit(null);
+    return;
+  }
+  show(hint("Loading the saved response…"));
+  work(null, "Loading fixture…", async () => {
+    const fixture = await projectApi("fixture", {case: entry.name});
+    if (back.isConnected) edit(fixture);
   });
-  const [statusField, status] = field(source === "http" ? "Expected HTTP status" : "Override expected HTTP status", "input", {type: "number", min: 100, max: 599, value: entry.expected_status});
-  const [profileField, profile] = field("Access profile", "select", {}, [
-    option("", "Anonymous", entry.auth_profile), ...state.project.profiles.map(value => option(value, value, entry.auth_profile))
-  ]);
-  const [accessField, access] = field("Expected access", "select", {}, [option("allow", "Allow", entry.expected_access), option("deny", "Deny", entry.expected_access)]);
-  const [importField, upload] = fileField("Import response fixture", ".json");
-  const [bodyField, body] = field("Observed JSON body", "textarea", {rows: 5});
-  const [observedField, observed] = field("Observed HTTP status", "input", {type: "number", min: 100, max: 599});
-  const [mediaField, media] = field("Observed media type", "input", {value: "application/json"});
-  const [stateField, bodyState] = field("Body state", "select", {}, ["complete", "absent", "invalid", "truncated"].map(value => option(value,value,"complete")));
-  const [anonymousField, anonymous] = checkbox("Request was anonymous");
-  const [expectedAccessField, expectedAccess] = field("Expected access", "select", {}, [option("", "Unspecified", ""), option("allow","Allow",""), option("deny","Deny","")]);
-  const [cacheField, cache] = field("Observed Cache-Control", "input");
-  const [cacheExpectedField, cacheExpected] = field("Expected cache directive", "input");
-  const setProfile = () => { accessField.hidden = !profile.value; statusField.hidden = Boolean(profile.value); };
-  profile.addEventListener("change", setProfile);
-  if (source === "http") setProfile();
-  const editor = form({label: "Save case", async run() {
-    const caseData = {name: name.value, operation: operation.key, source};
-    if (status.value && (source !== "http" || !profile.value)) caseData.expected_status = Number(status.value);
-    const parameters = {path: {}, query: {}};
-    for (const {parameter, input} of parameterFields) if (input.value !== "") parameters[parameter.location][parameter.name] = input.value;
-    let observation;
-    if (source === "http") {
-      caseData.path_parameters = parameters.path;
-      caseData.query_parameters = parameters.query;
-      if (profile.value) Object.assign(caseData, {auth_profile: profile.value, expected_access: access.value});
-    } else if (upload.files[0]) {
-      observation = JSON.parse(await read(upload.files[0]));
-    } else if (observed.value) {
-      observation = {case: caseData.name, method: operation.operation.method, path_template: operation.operation.path_template, path_parameters: parameters.path,
-        status: Number(observed.value), media_type: media.value || null, body_state: bodyState.value, identity: anonymous.checked ? "anonymous" : "authenticated"};
-      if (bodyState.value === "complete") observation.body = JSON.parse(body.value || "null");
-      if (expectedAccess.value) observation.expected_access = expectedAccess.value === "allow";
-      if (cache.value) observation.headers = {"Cache-Control": cache.value};
-      if (cacheExpected.value) Object.assign(observation, {sensitive: true, expected_cache_directive: cacheExpected.value});
-    } else if (entry.fixture) caseData.fixture = entry.fixture;
-    state.cases = await projectApi("case", {case: caseData, ...(observation ? {observation} : {})});
-    state.selected.add(caseData.name);
-    document.querySelector(".run-bar .quiet").textContent = `${state.selected.size} selected`;
-    done();
-    detail.querySelector(".case-row button")?.focus();
-  }}, nameField, statusField,
-    source === "http" ? [
-      hint("Approve this case’s concrete target and expected status before running it."),
-      parameterFields.map(item => item.container), profileField, accessField
-    ] : [
-      importField,
-      node("details", {}, node("summary", {}, "Enter a response"), observedField, mediaField, stateField, bodyField,
-        ...parameterFields.filter(item => item.parameter.location === "path").map(item => item.container),
-        anonymousField, expectedAccessField, cacheField, cacheExpectedField),
-      hint("Saved fixtures include the body and may contain sensitive data. Attach only data you want in this project.")
+
+  function edit(fixture) {
+    const [nameField, name] = field("Case name", "input", {required: true, readonly: editing, maxlength: 128,
+      pattern: "[a-zA-Z0-9][a-zA-Z0-9_.\\-]{0,127}", value: entry.name ?? suggestedCaseName(operation, entry.source)});
+    fieldHint(nameField, name, editing ? "The case name identifies matching checks across runs." : "Use letters, digits, dots, underscores or hyphens.");
+    const parameterFields = operation.parameters.filter(parameter => live || parameter.location === "path").map(parameter => {
+      const previous = live ? entry[`${parameter.location}_parameters`]?.[parameter.name] : fixture?.path_parameters?.[parameter.name];
+      const [container, input] = field(`${parameter.name} (${parameter.location}${parameter.required ? ", required" : ""})`, "input",
+        {value: previous ?? parameter.example ?? "", autocomplete: "off"});
+      if (previous == null && parameter.example != null) fieldHint(container, input, "Contract example. Confirm it matches your service.");
+      return {container, input, parameter, missing: parameter.required && (previous == null || previous === "")};
+    });
+    const statuses = Object.keys(operation.response_media_types).filter(status => /^2[0-9]{2}$/.test(status));
+    const proposed = live && statuses.length === 1 ? statuses[0] : "";
+    const [statusField, status] = field(live ? "Expected HTTP status" : "Override expected HTTP status", "input",
+      {type: "number", min: 100, max: 599, value: entry.expected_status ?? proposed});
+    if (live && proposed) fieldHint(statusField, status, `HTTP ${proposed} is the success status declared in the contract.`);
+    if (live && statuses.length > 1) fieldHint(statusField, status, `Choose the expected success status. The contract declares ${statuses.join(", ")}.`);
+
+    const [profileField, profile] = field("Access profile", "select", {}, [
+      option("", "Anonymous", entry.auth_profile), ...state.project.profiles.map(value => option(value, value, entry.auth_profile))
     ]);
-  detail.replaceChildren(node("h2", {}, pathLabel(operation.operation)), heading(editing ? "Edit case" : "Add case", "h3"), editor,
-    button("Back to cases", () => {done(); detail.querySelector(".case-row button")?.focus();}));
-  name.focus();
+    const [accessField, access] = field("Expected access", "select", {}, [option("allow", "Allow", entry.expected_access), option("deny", "Deny", entry.expected_access)]);
+    const setProfile = () => {
+      accessField.hidden = !profile.value;
+      statusField.hidden = Boolean(profile.value);
+      status.required = !profile.value && statuses.length > 1;
+    };
+    profile.addEventListener("change", setProfile);
+    if (live) setProfile();
+
+    const response = live ? null : responseFields(fixture, parameterFields);
+    const advanced = live ? node("details", {class: "details", open: Boolean(entry.auth_profile) || !securityFor(operation).anonymous},
+      node("summary", {}, "Access expectations"), profileField, accessField,
+      button("Manage profiles", () => openProfiles(profile.value))) :
+      node("details", {class: "details"}, node("summary", {}, "Case expectation"), statusField);
+    const editor = form({label: "Save case", async run() {
+      if (!editing && Object.hasOwn(state.cases, name.value)) {
+        fieldProblem(name, "That case name already exists. Choose a different name.");
+        return;
+      }
+      const caseData = {name: name.value, operation: operation.key, source: entry.source, ...(entry.enabled === false ? {enabled: false} : {})};
+      if (status.value && (!live || !profile.value)) caseData.expected_status = Number(status.value);
+      if (live) {
+        Object.assign(caseData, editorParameters(parameterFields));
+        if (profile.value) Object.assign(caseData, {auth_profile: profile.value, expected_access: access.value});
+      } else if (entry.fixture) caseData.fixture = entry.fixture;
+
+      const capture = response ? await response.observation(caseData.name, operation.operation) : {};
+      if (capture == null) return;
+      const saved = await projectApi("case", {case: caseData, create: !editing, ...capture}).catch(error => {
+        if (/case name|case identifier/i.test(error.message)) fieldProblem(name, error.message);
+        else if (capture.observation && /^(The fixture |Choose a response|Fixture |Set fixture )/i.test(error.message)) {
+          response.reportProblem(error.message);
+        } else throw error;
+        return null;
+      });
+      if (!saved || !detail.contains(editor)) return;
+      state.cases = saved;
+      state.selected.add(caseData.name);
+      done(caseData.name);
+    }}, live ? [parameterFields.map(item => item.container), statusField, advanced] : response.content, nameField, live ? null : advanced);
+    show(editor);
+    const firstMissing = parameterFields.find(item => item.missing)?.input;
+    if (!live) response.focus();
+    else if (firstMissing) firstMissing.focus();
+    else (statusField.hidden ? profile : status).focus();
+  }
+}
+
+function editorParameters(fields) {
+  const parameters = {path_parameters: {}, query_parameters: {}};
+  for (const {parameter, input} of fields) {
+    if (input.value !== "") parameters[`${parameter.location}_parameters`][parameter.name] = input.value;
+  }
+  return parameters;
+}
+
+function responseFields(fixture, parameters) {
+  const [sourceField, source] = field("Response source", "select", {}, [
+    option("manual", "Enter response", "manual"), option("file", "Import JSON file", "manual")
+  ]);
+  const [importField, upload] = fileField("Captured response file", ".json");
+  const [observedField, observed] = field("Observed HTTP status", "input", {type: "number", min: 100, max: 599, value: fixture?.status});
+  const [mediaField, media] = field("Observed media type", "input", {value: fixture ? fixture.media_type ?? "" : "application/json"});
+  const [bodyField, body] = field("Observed JSON body", "textarea", {rows: 5},
+    fixture && Object.hasOwn(fixture, "body") ? JSON.stringify(fixture.body, null, 2) : "");
+  const [stateField, bodyState] = field("Body state", "select", {}, ["complete", "absent", "invalid", "truncated"].map(value =>
+    option(value, value, fixture?.body_state ?? "complete")));
+  const [identityField, identity] = field("Request identity", "select", {}, [
+    option("", "Unspecified", fixture?.identity ?? ""), option("anonymous", "Anonymous", fixture?.identity),
+    option("authenticated", "Authenticated", fixture?.identity)
+  ]);
+  const [accessField, access] = field("Expected access", "select", {}, [
+    option("", "Unspecified", ""), option("allow", "Allow", ""), option("deny", "Deny", "")
+  ]);
+  if (typeof fixture?.expected_access === "boolean") access.value = fixture.expected_access ? "allow" : "deny";
+  const cacheHeader = Object.entries(fixture?.headers ?? {}).find(([name]) => name.toLowerCase() === "cache-control")?.[1];
+  const [cacheField, cache] = field("Observed Cache-Control", "input", {value: cacheHeader});
+  const [expectedField, expected] = field("Expected cache directive", "input", {value: fixture?.expected_cache_directive});
+  const advanced = node("details", {class: "details"}, node("summary", {}, "Response details"),
+    stateField, identityField, accessField, cacheField, expectedField);
+  const manual = node("div", {}, observedField, mediaField, bodyField, parameters.map(item => item.container), advanced);
+  const [permission, consent] = checkbox("Save this response body and its provenance in the project");
+  const errorText = node("p", {id: `${consent.id}-error`, class: "field-error", hidden: true});
+  const permissionGroup = node("div", {}, permission, errorText);
+  fieldFeedback.set(consent, errorText);
+  consent.addEventListener("change", () => setFieldError(consent, ""));
+  const draft = () => [observed, media, body, bodyState, identity, access, cache, expected, ...parameters.map(item => item.input)].map(control => control.value);
+  const original = JSON.stringify(draft());
+  function update() {
+    importField.hidden = source.value !== "file";
+    manual.hidden = !importField.hidden;
+    upload.required = !importField.hidden;
+    observed.required = !manual.hidden;
+    bodyField.hidden = bodyState.value !== "complete";
+    permissionGroup.hidden = Boolean(fixture && importField.hidden && JSON.stringify(draft()) === original);
+  }
+  manual.addEventListener("input", update);
+  source.addEventListener("change", update);
+  update();
+
+  return {
+    content: [sourceField, importField, manual, permissionGroup],
+    focus: () => observed.focus(),
+    reportProblem(text) {
+      let control = body;
+      if (source.value === "file") control = upload;
+      else if (/media type|media_type/i.test(text)) control = media;
+      else if (/status/i.test(text)) control = observed;
+      else if (/path parameter/i.test(text)) control = parameters.find(item => !item.input.value)?.input ?? parameters[0]?.input ?? observed;
+      else if (/expected_access|identity/i.test(text)) {
+        advanced.open = true;
+        control = identity;
+      } else if (/cache/i.test(text)) {
+        advanced.open = true;
+        control = expected;
+      } else if (bodyField.hidden) {
+        advanced.open = true;
+        control = bodyState;
+      }
+      fieldProblem(control, text);
+    },
+    async observation(name, operation) {
+      if (permissionGroup.hidden) return {};
+      if (!consent.checked) {
+        fieldProblem(consent, "Confirm that this response can be saved in the project.");
+        return null;
+      }
+      if (source.value === "file") {
+        const observation = await inField(upload, async () => {
+          const value = JSON.parse(await read(upload.files[0]));
+          if (!value || value.method?.toUpperCase() !== operation.method || value.path_template !== operation.path_template) {
+            throw new Error("Choose a response for this operation. The method and path template must match.");
+          }
+          return value;
+        });
+        return observation ? {observation, consent: true} : null;
+      }
+      const observation = {...fixture, case: name, method: operation.method, path_template: operation.path_template,
+        path_parameters: editorParameters(parameters).path_parameters, status: Number(observed.value), media_type: media.value || null,
+        body_state: bodyState.value};
+      delete observation.body;
+      if (bodyState.value === "complete") {
+        try { observation.body = JSON.parse(body.value || "null"); }
+        catch {
+          fieldProblem(body, "Enter a valid JSON body, or choose a partial body state in Response details.");
+          return null;
+        }
+      }
+      for (const key of ["identity", "expected_access", "headers", "expected_cache_directive"]) delete observation[key];
+      if (identity.value) observation.identity = identity.value;
+      if (access.value) observation.expected_access = access.value === "allow";
+      if (cache.value) observation.headers = {"Cache-Control": cache.value};
+      if (expected.value) Object.assign(observation, {sensitive: true, expected_cache_directive: expected.value});
+      return {observation, consent: true};
+    }
+  };
 }
 
 function assertionRow(assertion, origin) {
@@ -370,21 +686,73 @@ function assertionRow(assertion, origin) {
     assertion.observed_type ? hint(assertion.reason) : null);
 }
 
-function reviewCase(run, item, result) {
+function operationKey(operation) {
+  return `${operation.method} ${operation.path_template}`;
+}
+
+function openOperation(operation) {
+  const key = operationKey(operation);
+  if (!state.project.operations.some(entry => entry.key === key)) return null;
+  return button("Open operation", () => {
+    state.operation = key;
+    if (!key.toLowerCase().includes(state.filter.trim().toLowerCase())) state.filter = "";
+    state.restoreOperation = true;
+    go(state.project.id, "Operations");
+  });
+}
+
+function runCase(name, attrs = {}) {
+  if (!Object.hasOwn(state.cases, name)) return null;
+  return button("Review single-case rerun", event => preparePlan(
+    state.cases[name].source === "http" ? "scan" : "suite",
+    document.querySelector("#single-plan"), event.currentTarget, [name]), attrs);
+}
+
+function reviewCase(item, result) {
   const raw = result.casesByName.get(item.name);
-  return node("details", {class: "evidence-case", open: item.assertions.some(assertion => assertion.verdict === "FAIL")},
-    node("summary", {}, pathLabel(item.operation), " · ", code(item.name), raw?.state ? ` · ${raw.state}` : "", raw?.reason && ["SKIPPED", "ERROR", "INCONCLUSIVE"].includes(raw.state) ? ` · ${caption(raw.reason)}` : ""),
+  const problem = raw?.reason && ["SKIPPED", "ERROR", "INCONCLUSIVE"].includes(raw.state);
+  return node("details", {class: "evidence-case"},
+    node("summary", {}, pathLabel(item.operation), " · ", code(item.name), raw?.state ? ` · ${raw.state}` : "",
+      problem ? ` · ${caption(raw.reason)}` : ""),
     hint(caption(item.source) + (raw?.reason ? ` · ${caption(raw.reason)}` : "")),
-    state.project.operations.some(entry => entry.key === `${item.operation.method} ${item.operation.path_template}`) ? button("Open operation", () => {
-      state.operation = `${item.operation.method} ${item.operation.path_template}`;
-      state.restoreOperation = true;
-      go(state.project.id, "Operations");
-    }) : null,
-    state.cases[item.name] ? button("Review single-case rerun", () => {
-      const display = document.querySelector("#single-plan");
-      preparePlan(state.cases[item.name].source === "http" ? "scan" : "suite", display, null, [item.name]);
-    }) : null,
+    node("div", {class: "case-actions"}, openOperation(item.operation), runCase(item.name)),
     item.assertions.map(assertion => assertionRow(assertion)));
+}
+
+function findingsFor(run, target, comparison, comparisonStatus) {
+  if (!comparison) return node("section", {class: "baseline-status"}, heading("Baseline comparison", "h3"),
+    hint("Choose a baseline to compare this run."));
+  const {changes, diff} = comparison;
+  const lead = changes.find(entry => entry.change.kind === "new_failure");
+  const remaining = changes.filter(entry => entry !== lead);
+  const counts = Object.entries(diff.counts).filter(([, count]) => count > 0);
+  function finding(entry, primary = false) {
+    const {change} = entry;
+    const evidence = entry.current ?? entry.baseline;
+    const fingerprint = change.current?.fingerprint;
+    return [
+      change.exception ? hint(`Exception ${change.exception.status} until ${change.exception.expires_on}. ${change.exception.reason}`) : null,
+      evidence ? assertionRow(evidence.assertion, evidence.case.source) : hint(`No assertion details were saved for ${change.check.rule}.`),
+      node("div", {class: "case-actions"}, runCase(change.check.case, {class: primary ? "primary" : null}), openOperation(change.check)),
+      fingerprint && change.current?.verdict === "FAIL" ? exceptionEditor(fingerprint, run, target) : null
+    ];
+  }
+  return node("section", {class: "baseline-status"},
+    heading("Baseline comparison", "h3"),
+    node("div", {class: "comparison-counts"},
+      node("strong", {}, comparisonStatus.blocking ? "Blocking regression" :
+        diff.compared_checks ? "No blocking regressions" : "No comparable checks"),
+      node("span", {}, `${diff.compared_checks} comparable checks · ${diff.counts.unverified} unverified`),
+      comparisonStatus.incomplete ? node("strong", {}, "Comparison incomplete") : null),
+    counts.length ? hint(counts.map(([kind, count]) => `${count} ${caption(kind)}${count !== 1 && kind !== "unverified" ? "s" : ""}`).join(" · ")) :
+      diff.compared_checks ? hint("No changes across the comparable checks.") : null,
+    lead ? node("article", {class: "lead-finding", "aria-label": "First new failure"},
+      node("h4", {}, "New failure", " · ", pathLabel(lead.change.check)), finding(lead, true)) : null,
+    remaining.length ? node("details", {class: "details"}, node("summary", {}, `${remaining.length} ${lead ? "other " : ""}findings`),
+      remaining.map(entry => node("details", {class: "change"},
+        node("summary", {}, caption(entry.change.kind), " · ", pathLabel(entry.change.check),
+          (entry.current ?? entry.baseline)?.assertion.field ? [" · ", code((entry.current ?? entry.baseline).assertion.field)] : null),
+        finding(entry)))) : null);
 }
 
 async function loadReview(run, target) {
@@ -396,51 +764,63 @@ async function loadReview(run, target) {
     const projectOperations = state.project.operations.length;
     const raw = result.raw;
     result.casesByName = new Map((raw.cases ?? []).map(entry => [entry.case, entry]));
-    const checkedOperations = new Set(report.cases.filter(item => item.assertions.some(assertion =>
-      ["PASS", "FAIL", "WARN"].includes(assertion.verdict))).map(item => `${item.operation.method} ${item.operation.path_template}`));
+    const recorded = new Map();
+    for (const item of report.cases) {
+      const key = operationKey(item.operation);
+      const operation = recorded.get(key) ?? {executed: false, incomplete: false};
+      for (const assertion of item.assertions) {
+        if (["PASS", "FAIL", "WARN"].includes(assertion.verdict)) operation.executed = true;
+        else operation.incomplete = true;
+      }
+      recorded.set(key, operation);
+    }
+    const checkedOperations = state.project.operations.filter(item => recorded.get(item.key)?.executed).length;
     const comparison = result.model.comparison;
-    const changes = comparison?.changes ?? [];
     const [exportField, exportType] = field("Export format", "select", {}, [
       ["evidence", "Evidence JSON"], ["html", "Standalone HTML"], ["text", "Report text"], ["markdown", "Report Markdown"],
       ...(comparison ? [["diff_json", "Comparison JSON"], ["diff_text", "Comparison text"], ["summary", "Comparison summary"]] : []),
       ...(result.observed ? [["observation", "Client observation JSON"]] : [])
-    ].map(([value,label]) => option(value,label,"evidence")));
+    ].map(([value, label]) => option(value, label, "evidence")));
     const [filterField, filter] = field("Filter evidence", "input", {type: "search"});
     const items = node("div");
+    const indexed = report.cases.map(item => [item, JSON.stringify(item).toLowerCase()]);
     function renderItems() {
       const input = filter.value.toLowerCase().trim();
-      const matches = report.cases.filter(item => !input || JSON.stringify(item).toLowerCase().includes(input));
-      items.replaceChildren(...matches.map(item => reviewCase(run, item, result)));
+      const matches = indexed.filter(([, text]) => text.includes(input));
+      items.replaceChildren(...matches.map(([item]) => reviewCase(item, result)));
       if (!matches.length) items.append(hint("No matching evidence."));
     }
     filter.addEventListener("input", renderItems);
     renderItems();
-    const rawCases = raw.cases ?? [];
-    const states = Object.entries(report.counts).map(([verdict,count]) => node("span", {"data-verdict": verdict}, `${verdict} ${count}`));
-    replace(target,
-      node("div", {class: "totals"}, states),
-      hint(`${checkedOperations.size}/${projectOperations} project operations with executed assertions in this run · ${rawCases.filter(item => item.state === "SKIPPED").length} cases skipped`),
-      coverage ? hint(`${coverage.filter(item => item.incomplete).length}/${coverage.filter(item => item.selected).length} selected operations incomplete`) :
-        raw.schema_version === "1" ? hint("This v1 report has no operation coverage.") : null,
-      raw.requests_attempted != null ? hint(`${raw.requests_sent} sent · ${raw.requests_attempted}/${raw.request_budget} attempts`) : null,
-      comparison ? node("section", {class: "panel"}, heading("Baseline comparison", "h3"),
-        hint(`${comparison.diff.compared_checks} comparable checks · ${comparison.diff.counts.unverified} unverified`),
-        changes.length ? changes.map(entry => {
-          const assertion = entry.current?.assertion ?? entry.baseline?.assertion;
-          const fingerprint = entry.change.current?.fingerprint;
-          return node("details", {class: "change", open: entry.change.kind === "new_failure"}, node("summary", {},
-            caption(entry.change.kind), " · ", code(entry.change.check.path_template), assertion?.field ? [" · ", code(assertion.field)] : null),
-            entry.change.exception ? hint(`Exception ${entry.change.exception.status} until ${entry.change.exception.expires_on}. ${entry.change.exception.reason}`) : null,
-            assertion ? assertionRow(assertion, entry.current?.case.source ?? entry.baseline?.case.source) : null,
-            state.cases[entry.change.check.case] ? button("Review single-case rerun", () => preparePlan(state.cases[entry.change.check.case].source === "http" ? "scan" : "suite",
-              document.querySelector("#single-plan"), null, [entry.change.check.case])) : null,
-            fingerprint ? exceptionEditor(fingerprint, run, target) : null);
-        }) : hint("No changes across the comparable checks.")) : hint("Choose a baseline to compare this run."),
+    const scanCoverage = run.kind === "scan" && raw.schema_version !== "1" ? [...recorded.values()] : null;
+    const scope = coverage || scanCoverage;
+    const denominator = coverage ? coverage.filter(item => item.selected).length : scanCoverage?.length;
+    const scopeLabel = coverage ? "selected" : "recorded";
+    const totals = Object.entries(report.counts);
+    const verdicts = counts => node("div", {class: "totals"}, counts.map(([verdict, count]) =>
+      node("span", {"data-verdict": verdict}, `${verdict} ${count}`)));
+    const operationCoverage = node("section", {class: "run-coverage", "aria-label": "Operation coverage"},
+      node("p", {}, `${checkedOperations}/${projectOperations} project operations with executed assertions in this run`),
+      scope ? node("p", {}, `${scope.filter(item => item.executed).length}/${denominator} ${scopeLabel} operations with executed checks · ${scope.filter(item => item.incomplete).length}/${denominator} ${scopeLabel} operations incomplete`) :
+        hint(raw.schema_version === "1" ? "This v1 report has no operation coverage." : "Operation coverage was not saved in this report."));
+    const execution = node("section", {class: "run-outcomes"},
+      heading("Observed outcomes", "h3"),
+      totals.some(([, count]) => count) ? verdicts(totals.filter(([, count]) => count)) : hint("No assertions recorded."));
+    const findings = findingsFor(run, target, comparison, result.comparison_status);
+    replace(target, operationCoverage, comparison ? [findings, execution] : [execution, findings],
       node("div", {id: "single-plan", tabindex: "-1"}),
       node("section", {}, heading("Case evidence", "h3"), filterField, items),
-      form({label: "Download export", async run() {
-        download(await projectApi("export", {run: state.run, format: exportType.value}));
-      }}, exportField));
+      node("details", {class: "details"}, node("summary", {}, "Run details"),
+        node("dl", {class: "metadata"}, node("dt", {}, "Exact start time"), node("dd", {}, code(run.started)),
+          run.environment ? [node("dt", {}, "Environment"), node("dd", {}, code(run.environment + (run.prefix ?? "")))] : null,
+          raw.requests_attempted != null ? [node("dt", {}, "Transport"),
+            node("dd", {}, `${raw.requests_sent} sent · ${raw.requests_attempted}/${raw.request_budget} attempts`)] : null,
+          node("dt", {}, "Cases skipped"), node("dd", {}, (raw.cases ?? []).filter(item => item.state === "SKIPPED").length)),
+        verdicts(totals.filter(([, count]) => !count))),
+      node("details", {class: "details"}, node("summary", {}, "Export evidence"),
+        form({label: "Download export", async run() {
+          download(await projectApi("export", {run: state.run, format: exportType.value}));
+        }}, exportField)));
   });
 }
 
@@ -455,51 +835,70 @@ function exceptionEditor(fingerprint, selectedRun, target) {
 
 }
 
+const runDate = new Intl.DateTimeFormat(undefined, {dateStyle: "medium", timeStyle: "short"});
+
+function runLabel(run) {
+  return `${runDate.format(new Date(run.started))} · ${run.scope} · ${run.id.slice(-6)}`;
+}
+
 function runsView() {
   const current = state.runs.find(run => run.id === state.run) ?? state.runs[0];
   if (current) state.run = current.id;
   const detail = node("div", {class: "operation-detail"});
   const [reportField, reportFile] = fileField("Saved evidence report", ".json");
+  async function setBaseline(id) {
+    await projectApi("settings", {baseline: id});
+    state.project.baseline = id;
+    render();
+    focusHeading(".operation-detail h2");
+  }
   if (current) {
     const result = node("div");
     const terminal = !["running", "cancelling"].includes(current.state);
-    detail.append(node("div", {class: "run-summary"}, heading("Run evidence"), hint(`${current.started} · ${current.state} · ${current.scope}`),
-      current.environment ? node("p", {}, code(current.environment)) : null,
+    detail.append(node("section", {class: "run-summary"}, heading("Run evidence"),
+      node("div", {class: "run-state"}, node("strong", {}, caption(current.state)),
+        node("span", {}, current.scope), node("time", {datetime: current.started}, runDate.format(new Date(current.started)))),
       current.error ? hint(current.error) : null,
-      current.state !== "complete" && terminal ? hint("This run is partial. Evidence covers only cases recorded before it stopped.") : null,
+      ["cancelled", "timed out", "interrupted"].includes(current.state) ?
+        node("p", {class: "partial-run"}, "Partial run. Evidence covers cases recorded before it stopped.") : null,
       current.state === "running" ? button("Cancel run", event => work(event.currentTarget, "Cancelling…", async () => {
         await projectApi("cancel", {run: current.id});
         await refreshRuns();
-      })) : null,
-      terminal && current.state !== "error" ? button(state.project.baseline === current.id ? "Remove baseline" : "Use as baseline", event =>
-        work(event.currentTarget, "Saving baseline…", async () => {
-          const id = state.project.baseline === current.id ? "" : current.id;
-          await projectApi("settings", {baseline: id});
-          state.project.baseline = id;
-          render();
-          focusHeading(".operation-detail h2");
-        })) : null,
-      result));
-    if (terminal && current.state !== "error") setTimeout(() => loadReview(current, result), 0);
-    else if (!terminal) result.append(hint("The run continues if you reload this page."));
+      })) : null, result));
+    if (current.has_evidence) setTimeout(() => loadReview(current, result), 0);
+    else if (terminal) result.append(hint("No evidence was recorded for this run."));
+    else result.append(hint("The run continues if you reload this page."));
   } else detail.append(heading("Run evidence"), hint("Run a case or import a saved evidence report."));
-  return node("div", {class: "workbench"},
-    node("aside", {class: "inventory", "aria-label": "Run history"}, heading("History"),
-      state.runs.map(run => node("a", {class: "operation-row", href: `#${state.project.id}/1/${run.id}`, "aria-current": run.id === state.run ? "page" : null},
-        code(run.started), node("span", {}, `${run.state} · ${run.scope}${run.id === state.project.baseline ? " · Baseline" : ""}`))),
+  const [historyField, history] = field("Open a run", "select", {}, state.runs.map(run => option(
+    run.id, runLabel(run) + (run.id === state.project.baseline ? " · Baseline" : ""), state.run)));
+  history.addEventListener("change", () => go(state.project.id, "Runs", history.value));
+  const saved = state.runs.filter(run => run.has_evidence);
+  const [baselineField, baseline] = field("Baseline run", "select", {}, [
+    option("", "No baseline selected", state.project.baseline),
+    ...saved.map(run => option(run.id, runLabel(run), state.project.baseline))
+  ]);
+  const previous = state.runs[state.runs.findIndex(run => run.id === state.run) + 1];
+  return node("div", {class: "runs-layout"}, detail,
+    node("aside", {class: "run-tools", "aria-label": "Run history and baseline"},
+      current?.has_evidence ? button(state.project.baseline === current.id ? "Remove baseline" : "Use as baseline", event =>
+        work(event.currentTarget, "Saving baseline…", () => setBaseline(state.project.baseline === current.id ? "" : current.id))) : null,
+      node("details", {}, node("summary", {}, "Run history and baseline"),
+        state.runs.length ? historyField : null,
+        previous ? node("p", {}, node("a", {href: `#${state.project.id}/1/${previous.id}`}, "Open previous run")) : null,
+        saved.length ? form({label: "Save baseline", run: () => setBaseline(baseline.value)}, baselineField) : null),
       node("details", {}, node("summary", {}, "Import evidence"), form({label: "Import report", async run() {
         const result = await projectApi("import-report", {document: await read(reportFile.files[0])});
         go(state.project.id, "Runs", result.id);
-      }}, reportField))),
-    detail);
+      }}, reportField))));
 }
 
 function settingsView() {
   const [prefixField, prefix] = field("Authorized path prefix", "input", {value: state.project.prefix, required: true});
   const [budgetField, budget] = field("Request budget", "input", {type: "number", min: 0, max: 20, value: state.project.budget, required: true});
-  const [profileField, profile] = field("Profile name", "input", {required: true, autocomplete: "off"});
-  const [credentialField, credential] = field("Bearer credential for this session", "input", {type: "password", autocomplete: "off", maxlength: 4096});
-  const [policyField, policy] = fileField("Exception policy", ".toml");
+  const [profileField, profile] = field("Profile name", "input", {id: "profile-name", required: true,
+    value: state.openCredential ?? "", pattern: "[a-zA-Z0-9][a-zA-Z0-9_.\\-]{0,63}", maxlength: 64, autocomplete: "off"});
+  const [credentialField, credential] = field("Bearer credential for this session", "input", {id: "session-credential",
+    type: "password", autocomplete: "off", maxlength: 4096});
   const [contractField, contract] = fileField("Updated OpenAPI file", ".json,.yaml,.yml");
   const refresh = async () => {
     const data = state.project.schema_url ? {} : {
@@ -509,8 +908,17 @@ function settingsView() {
     await loadPage();
     message.textContent = "Contract refreshed.";
   };
+  const profiles = state.project.profiles.map(name => {
+    const connected = state.sessionProfiles.includes(name);
+    return node("li", {class: "profile-row"}, code(name), node("span", {}, connected ? "Credential set for this session" : "No session credential"),
+      connected ? button("Clear credential", event => work(event.currentTarget, "Clearing credential…", async () => {
+        await projectApi("settings", {profile: name, credential: ""});
+        await loadPage();
+        message.textContent = "Session credential cleared.";
+        document.querySelector("#profile-name")?.focus();
+      }), {"aria-label": `Clear credential for ${name}`}) : null);
+  });
   return node("div", {class: "settings-grid"},
-    offlineTools(),
     node("section", {class: "panel"}, heading("Contract"), state.project.schema_url ? code(state.project.schema_url) : hint("Offline contract"),
       state.project.schema_url ? button("Refresh contract", event => work(event.currentTarget, "Refreshing contract…", refresh)) :
         form({label: "Replace contract", run: refresh}, contractField),
@@ -520,30 +928,34 @@ function settingsView() {
       })) : null),
     state.project.origin ? node("section", {class: "panel"}, heading("Execution scope"),
       form({label: "Save scope", async run() {
-        await projectApi("settings", {prefix: prefix.value, budget: Number(budget.value)});
-        await loadPage();
-        message.textContent = "Execution scope saved.";
+        const saved = await inField(prefix, () => projectApi("settings", {prefix: prefix.value, budget: Number(budget.value)}));
+        if (saved) {
+          await loadPage();
+          message.textContent = "Execution scope saved.";
+        }
       }}, prefixField, budgetField)) : null,
     state.project.origin ? node("section", {class: "panel"}, heading("Access profiles"),
-      hint(state.project.profiles.length ? state.project.profiles.join(", ") : "No access profiles configured."),
-      hint("Credentials stay in this session. Save an empty credential to clear the profile’s current credential."),
+      profiles.length ? node("ul", {class: "plain-list"}, profiles) : hint("No access profiles configured."),
+      hint("Bearer credentials are available until you clear them or quit EndNext."),
       form({label: "Save profile", async run() {
-        const secret = credential.value;
+        const saved = await projectApi("settings", {profile: profile.value, credential: credential.value}).catch(error => {
+          if (/profile/i.test(error.message)) fieldProblem(profile, error.message);
+          else if (/credential/i.test(error.message)) fieldProblem(credential, error.message);
+          else throw error;
+          return null;
+        });
+        if (!saved) return;
         credential.value = "";
-        await projectApi("settings", {profile: profile.value, credential: secret});
         await loadPage();
         message.textContent = "Profile saved.";
-      }}, profileField, credentialField)) : null,
-    node("section", {class: "panel"}, heading("Finding exceptions"), hint("Record an exception from an individual baseline finding, or import an existing policy."),
-      form({label: "Import exceptions", async run() {
-        await projectApi("settings", {exceptions: await read(policy.files[0])});
-        message.textContent = "Exception policy saved.";
-      }}, policyField)));
+        document.querySelector("#profile-name")?.focus();
+      }}, profileField, credentialField)) : null);
 }
 
 function render() {
   const content = state.tab === "Operations" ? renderOperations() :
-    state.tab === "Runs" ? runsView() : state.tab === "Project settings" ? settingsView() : resilienceView();
+    state.tab === "Runs" ? runsView() : state.tab === "Project settings" ? settingsView() :
+    state.tab === "Import / Export" ? offlineTools() : resilienceView();
   view.replaceChildren(projectHeader(), content);
 }
 
@@ -594,7 +1006,11 @@ async function loadPage(focus = false) {
   state.run = run ?? "";
   render();
   if (focus) {
-    if (state.restoreOperation) {
+    if (state.tab === "Project settings" && state.openCredential !== undefined) {
+      const target = state.openCredential ? "#session-credential" : "#profile-name";
+      state.openCredential = undefined;
+      document.querySelector(target)?.focus();
+    } else if (state.restoreOperation) {
       state.restoreOperation = false;
       const row = [...view.querySelectorAll("[data-key]")].find(item => item.dataset.key === state.operation);
       if (row) row.focus();
@@ -609,14 +1025,7 @@ async function loadPage(focus = false) {
         const result = await projectApi("review", {run: latest.id});
         if (epoch === pageEpoch) {
           state.lastEvidence = result;
-          // Preserve the currently focused operation and filter on background evidence load.
-          const active = document.activeElement;
-          const key = active?.dataset.key;
-          if (!view.contains(active) || key) {
-            if (view.querySelector("form")) return;
-            render();
-            if (key) [...view.querySelectorAll("[data-key]")].find(item => item.dataset.key === key)?.focus();
-          }
+          state.refreshOperationEvidence?.();
         }
       } catch {
         // Opening a project remains possible when its latest evidence cannot be read.
@@ -626,188 +1035,449 @@ async function loadPage(focus = false) {
 }
 
 function offlineTools() {
-  const [captureField, capture] = fileField("Captured response", ".json");
-  const [permission, consent] = checkbox("Save this response body and its provenance in the project", {required: true});
   const [planField, plan] = fileField("Offline bundle or existing suite plan", ".json,.toml");
+  plan.required = true;
   const [fixturesField, fixtures] = field("Matching fixture files", "input", {type: "file", accept: ".json", multiple: true});
-  return node("section", {class: "panel"}, heading("Offline cases and captures"),
-    form({label: "Attach captured response", async run() {
-      await projectApi("capture", {document: await read(capture.files[0]), consent: consent.checked});
-      await loadPage();
-      message.textContent = "Captured response attached to its operation.";
-    }}, captureField, permission),
-    form({label: "Import offline suite", async run() {
-      const source = plan.files[0];
-      if (!source) throw new Error("Choose a suite plan or bundle.");
-      const files = {};
-      if (fixtures.files.length > 16) throw new Error("Choose at most 16 fixture files.");
-      for (const file of fixtures.files) {
-        if (Object.hasOwn(files, file.name)) throw new Error("Choose fixtures with distinct file names.");
-        Object.defineProperty(files, file.name, {value: JSON.parse(await read(file)), enumerable: true});
-      }
-      const result = await projectApi("offline-import", source.name.endsWith(".toml")
-        ? {document: await read(source), format: "toml", files}
-        : {bundle: JSON.parse(await read(source, 20 * 1048576)), format: "json"});
-      await loadPage();
-      message.textContent = `${result.imported} offline cases imported. Missing fixtures stay visible.`;
-    }}, planField, fixturesField),
-    button("Export offline bundle", event => work(event.currentTarget, "Preparing offline bundle…", async () => {
-      download(await projectApi("offline-export"));
-    })));
+  const [policyField, policy] = fileField("Exception policy", ".toml");
+  policy.required = true;
+  return node("div", {class: "settings-grid"},
+    node("section", {class: "panel"}, heading("Offline suite"),
+      form({label: "Import offline suite", async run() {
+        const source = plan.files[0];
+        const files = {};
+        const loaded = await inField(fixtures, async () => {
+          if (fixtures.files.length > 16) throw new Error("Choose at most 16 fixture files.");
+          for (const file of fixtures.files) {
+            if (Object.hasOwn(files, file.name)) throw new Error("Choose fixtures with distinct file names.");
+            Object.defineProperty(files, file.name, {value: JSON.parse(await read(file)), enumerable: true});
+          }
+          return true;
+        });
+        if (!loaded) return;
+        const result = await inField(plan, async () => projectApi("offline-import", source.name.endsWith(".toml")
+          ? {document: await read(source), format: "toml", files}
+          : {bundle: JSON.parse(await read(source, 20 * 1048576)), format: "json"}));
+        if (!result) return;
+        await loadPage();
+        message.textContent = `${result.imported} offline cases imported. Missing fixtures stay visible.`;
+      }}, planField, fixturesField),
+      button("Export offline bundle", event => work(event.currentTarget, "Preparing offline bundle…", async () => {
+        download(await projectApi("offline-export"));
+      }))),
+    node("section", {class: "panel"}, heading("Finding exception policy"),
+      hint("Record individual exceptions from the finding in Runs."),
+      form({label: "Import exceptions", async run() {
+        const saved = await inField(policy, async () => {
+          const exceptions = await read(policy.files[0]);
+          await projectApi("settings", {exceptions});
+          return exceptions;
+        });
+        if (saved != null) {
+          state.project.exceptions = saved;
+          render();
+          message.textContent = "Exception policy saved.";
+          focusHeading();
+        }
+      }}, policyField),
+      state.project.exceptions ? button("Export exception policy", () => download({
+        text: state.project.exceptions, name: "endnext-exceptions.toml", type: "application/toml"
+      })) : null));
 }
 
+const resilienceContexts = new Map();
+
 function resilienceView() {
-  const stored = state.project.scenarios;
-  let scenario = state.scenarioProject === state.project.id ? state.scenario : null;
-  let assessment = "";
-  let proxyTimer;
-  const projectId = state.project.id;
-  const result = node("div", {class: "tool-result"});
-  const preview = node("div");
-  const connection = node("div");
-  const scenarioFields = {};
-  for (const [key, title, attrs] of [
-    ["name", "Scenario name", {value: "dependency-retry", required: true}],
-    ["expected_status", "Expected final status", {type: "number", min: 200, max: 299, value: 200, required: true}],
-    ["min_attempts", "Minimum attempts", {type: "number", min: 1, max: 20, value: 3, required: true}],
-    ["max_attempts", "Maximum attempts", {type: "number", min: 1, max: 20, value: 3, required: true}],
-    ["recovery_budget_ms", "Recovery budget in milliseconds", {type: "number", min: 0, max: 60000, value: 2000, required: true}],
-  ]) scenarioFields[key] = field(title, "input", attrs);
-  const [seedField, seed] = field("Seed for alternatives", "input", {inputmode: "numeric", pattern: "[0-9]{1,19}", autocomplete: "off"});
-  const [importField, input] = fileField("Existing scenario or template", ".toml");
-  const steps = node("ol");
-  function optionRow(outcome, delay, enclosing) {
-    const [outcomeField, outcomeControl] = field("Outcome", "input", {value: outcome, required: true, placeholder: "503, timeout, disconnect or forward"});
-    const [delayField, delayControl] = field("Delay in milliseconds", "input", {type: "number", min: 0, max: 5000, value: delay, required: true});
-    const row = node("div", {class: "actions"}, outcomeField, delayField,
-      button("Remove outcome", () => { if (enclosing.children.length > 1) row.remove(); }));
-    row.readStep = () => ({outcome: /^\d+$/.test(outcomeControl.value) ? Number(outcomeControl.value) : outcomeControl.value, delay_ms: Number(delayControl.value)});
-    return row;
+  const id = state.project.id;
+  const project = state.project;
+  const context = resilienceContexts.get(id) ?? {mode: "", client: "retry", scenarioSelection: {}};
+  resilienceContexts.set(id, context);
+  const call = (action, payload = {}) => api(`resilience/${action}`, {project: id, ...payload});
+  const screen = node("section", {class: "resilience-flow"});
+  function choose(mode) {
+    context.mode = mode;
+    draw();
+    screen.querySelector("h2").focus();
   }
-  function addStep(outcome = "503", delay = 0) {
+  function draw() {
+    const mode = context.mode;
+    const title = mode === "simulate" ? "Simulate a scenario" :
+      mode === "measure" ? "Measure a real client" : "Resilience";
+    const header = node("h2", {tabindex: -1}, title);
+    if (!mode) {
+      replace(screen, header, node("div", {class: "settings-grid"},
+        node("section", {class: "panel"}, heading("Simulate a scenario", "h3"),
+          hint("Replay a sequence with the built-in retry or single-attempt client."),
+          button("Simulate a scenario", () => choose("simulate"))),
+        node("section", {class: "panel"}, heading("Measure a real client", "h3"),
+          hint("Run a local proxy, observe an application request and link the evidence."),
+          button("Measure a real client", () => choose("measure")))));
+      return;
+    }
+    const result = node("div", {class: "tool-result"});
+    const showResult = artifact => {
+      context[mode + "Result"] = artifact;
+      replace(result, resilienceResult(artifact));
+    };
+    const savedResult = context[mode + "Result"];
+    if (savedResult) replace(result, resilienceResult(savedResult));
+    let scenario = null;
+    const selected = () => scenario;
+    const actions = mode === "simulate" ? simulationActions(call, context, selected, showResult) :
+      measurementActions(call, context, project, state.runs, selected, showResult);
+    function changed(item) {
+      scenario = item;
+      actions.update();
+    }
+    replace(screen,
+      node("div", {class: "resilience-toolbar"}, header, button("Resilience paths", () => choose(""))),
+      node("div", {class: "resilience-workbench"},
+        scenarioPicker(call, context.scenarioSelection, mode, project.scenarios, changed),
+        node("div", {class: "resilience-actions"}, actions.content, result)));
+    actions.update();
+  }
+  draw();
+  if (!context.mode) {
+    call("proxy-status").then(status => {
+      if (screen.isConnected && !context.mode && status.running) choose("measure");
+    }).catch(() => {});
+  }
+  return screen;
+}
+
+function showSequence(steps) {
+  const description = step => [code(step.outcome), ` · ${step.delay_ms ?? 0} ms`];
+  return node("ol", {class: "sequence"}, steps.map(step => node("li", {}, step.alternatives ?
+    ["Choose one outcome", node("ul", {}, step.alternatives.map(item => node("li", {}, description(item))))] : description(step))));
+}
+
+function seedControl(value = "") {
+  return field("Seed for alternatives", "input", {value, inputmode: "numeric", required: true, pattern: "[0-9]{1,19}", autocomplete: "off"});
+}
+
+function scenarioPicker(call, selection, mode, stored, changed) {
+  const [savedField, saved] = field("Saved scenario", "select", {}, [
+    option("", "Choose a scenario", selection[mode] ?? ""),
+    ...Object.keys(stored).map(name => option(name, name, selection[mode]))
+  ]);
+  const sequence = node("div", {class: "scenario-sequence"});
+  const draft = node("div", {class: "scenario-draft"});
+  const [importField, input] = fileField("Existing scenario or template", ".toml");
+  input.required = true;
+  const importTools = node("details", {class: "details"}, node("summary", {}, "Import scenario"),
+    form({label: "Preview import", async run() {
+      const text = await inField(input, () => read(input.files[0]));
+      if (text == null) return;
+      const artifact = await inField(input, () => call("inspect", {scenario: text}));
+      if (artifact) {
+        importTools.open = false;
+        showImport(artifact, text);
+      }
+    }}, importField));
+  const add = button("New scenario", () => editScenario({
+    name: copyName("dependency-retry"),
+    expected_status: 200, min_attempts: 3, max_attempts: 3, recovery_budget_ms: 2000,
+    steps: [{outcome: 503, delay_ms: 75}, {outcome: 429, delay_ms: 100}, {outcome: 200, delay_ms: 25}]
+  }, add));
+  function copyName(name) {
+    const base = name.slice(0, 118);
+    let choice = base;
+    for (let index = 1; Object.hasOwn(stored, choice); index++) choice = `${base}-${index + 1}`;
+    return choice;
+  }
+  function select() {
+    const item = Object.hasOwn(stored, saved.value) ? stored[saved.value] : null;
+    selection[mode] = item?.name ?? "";
+    replace(draft);
+    sequence.hidden = false;
+    replace(sequence, item ? [
+      heading(item.name, "h4"), item.seed != null ? hint(`Seed ${item.seed}`) : null,
+      showSequence(item.steps),
+      node("div", {class: "case-actions"}, button("Edit a copy", event => work(event.currentTarget, "Reading saved scenario…", async () => {
+        const artifact = await call("inspect", {scenario: item.text});
+        if (sequence.isConnected) editScenario({...artifact.editor, name: copyName(artifact.name + "-copy")}, saved);
+      })), button("Download scenario TOML", () => download({text: item.text, name: item.name + ".toml", type: "text/plain"})))
+    ] : hint("Choose a saved scenario, import one, or create a new scenario."));
+    changed(item);
+  }
+  saved.addEventListener("change", select);
+  function startDraft(...contents) {
+    sequence.hidden = true;
+    replace(draft, ...contents);
+    changed(null);
+    draft.querySelector("h4").focus();
+  }
+  function cancel(trigger) {
+    select();
+    trigger.focus();
+  }
+  async function save(scenario, seed, create = false) {
+    const item = await call("scenario", {scenario, seed, save: true, create});
+    stored[item.name] = item;
+    if (!saved.isConnected) return;
+    if (![...saved.options].some(entry => entry.value === item.name)) saved.append(option(item.name, item.name, item.name));
+    saved.value = item.name;
+    select();
+    const title = sequence.querySelector("h4");
+    title.tabIndex = -1;
+    title.focus();
+  }
+  function showImport(artifact, text) {
+    const [seedField, seed] = seedControl();
+    startDraft(node("h4", {tabindex: -1}, artifact.template ? "Template with alternatives" : "Concrete sequence"),
+      hint(artifact.name), showSequence(artifact.editor.steps),
+      form({label: artifact.template ? "Generate and save scenario" : "Save imported scenario", async run() {
+        if (artifact.template) await inField(seed, () => save(text, seed.value));
+        else await save(text, "");
+      }}, artifact.template ? seedField : null),
+      node("div", {class: "case-actions"},
+        button("Edit a copy", () => editScenario({...artifact.editor, name: copyName(artifact.name + "-copy")}, importTools.querySelector("summary"))),
+        button("Cancel import", () => cancel(importTools.querySelector("summary")))));
+  }
+  function editScenario(values, trigger) {
+    startDraft(node("h4", {tabindex: -1}, "Scenario editor"),
+      scenarioEditor(values, save), button("Cancel editing", () => cancel(trigger)));
+  }
+  select();
+  return node("section", {class: "panel scenario-panel"}, heading("Scenario", "h3"),
+    savedField, add, importTools, sequence, draft);
+}
+
+function scenarioEditor(values, save) {
+  const fields = new Map();
+  for (const [key, label, attrs] of [
+    ["name", "Scenario name", {maxlength: 128, pattern: "[a-zA-Z0-9][a-zA-Z0-9_.\\-]{0,127}"}],
+    ["expected_status", "Expected final status", {type: "number", min: 200, max: 299}],
+    ["min_attempts", "Minimum attempts", {type: "number", min: 1, max: 20}],
+    ["max_attempts", "Maximum attempts", {type: "number", min: 1, max: 20}],
+    ["recovery_budget_ms", "Recovery budget in milliseconds", {type: "number", min: 0, max: 60000}],
+  ]) fields.set(key, field(label, "input", {...attrs, value: values[key], required: true}));
+  const [seedField, seed] = seedControl();
+  const steps = node("ol", {class: "scenario-steps"});
+  function setSeedVisibility() {
+    const template = [...steps.children].some(step => step.querySelectorAll("fieldset").length > 1);
+    seedField.hidden = !template;
+    seed.required = template;
+  }
+  function addStep(data) {
     if (steps.children.length >= 20) return;
-    const alternativeList = node("div");
-    alternativeList.append(optionRow(outcome, delay, alternativeList));
-    const item = node("li", {}, alternativeList,
-      node("div", {class: "actions"},
-        button("Add alternative", () => {
-          if (alternativeList.children.length < 20) alternativeList.append(optionRow("429", 0, alternativeList));
-        }),
-        button("Remove step", () => { if (steps.children.length > 1) item.remove(); })));
+    const alternatives = node("div");
+    const addAlternative = button("Add alternative", () => addOutcome({outcome: 429, delay_ms: 0}, true));
+    const removeStep = button("Remove step", () => {
+      if (steps.children.length > 1) {
+        const next = item.nextElementSibling || item.previousElementSibling;
+        item.remove();
+        next.querySelector("input").focus();
+        setSeedVisibility();
+      }
+    });
+    function addOutcome(step, focus = false) {
+      if (alternatives.children.length >= 20) return;
+      const [outcomeField, outcome] = field("Outcome", "input", {value: step.outcome, required: true, placeholder: "503, timeout, disconnect or forward"});
+      const [delayField, delay] = field("Delay in milliseconds", "input", {type: "number", min: 0, max: 5000, value: step.delay_ms ?? 0, required: true});
+      const row = node("fieldset", {class: "step-option"}, node("legend", {}, "Outcome and delay"), outcomeField, delayField,
+        button("Remove outcome", () => {
+          if (alternatives.children.length > 1) {
+            row.remove();
+            addAlternative.focus();
+            setSeedVisibility();
+          }
+        }));
+      row.readStep = () => ({outcome: /^\d+$/.test(outcome.value) ? Number(outcome.value) : outcome.value, delay_ms: Number(delay.value)});
+      alternatives.append(row);
+      if (focus) outcome.focus();
+      setSeedVisibility();
+    }
+    const item = node("li", {}, alternatives, node("div", {class: "case-actions"}, addAlternative, removeStep));
     item.readStep = () => {
-      const alternatives = [...alternativeList.children].map(row => row.readStep());
-      return alternatives.length > 1 ? {alternatives} : alternatives[0];
+      const options = [...alternatives.children].map(row => row.readStep());
+      return options.length > 1 ? {alternatives: options} : options[0];
     };
     steps.append(item);
+    for (const step of data.alternatives ?? [data]) addOutcome(step);
+    return item;
   }
-  addStep("503", 75);
-  addStep("429", 100);
-  addStep("200", 25);
-  const [scenarioFile, scenarioSelect] = field("Saved scenario", "select", {}, [option("", "Choose a scenario", ""),
-    ...Object.keys(stored).map(name => option(name, name, ""))]);
-  function showScenario(item) {
-    scenario = item;
-    state.scenario = item;
-    state.scenarioProject = projectId;
-    replace(preview, heading(item.name, "h3"), item.seed ? hint(`Seed ${item.seed}`) : null,
-      node("ol", {}, item.steps.map(step => node("li", {}, code(step.outcome), ` · ${step.delay_ms} ms`))),
-      button("Download scenario TOML", () => download({text: item.text, name: item.name + ".toml", type: "text/plain"})));
+  for (const step of values.steps) addStep(step);
+  return form({label: "Prepare and save scenario", pending: "Materializing scenario…", async run() {
+    const data = Object.fromEntries([...fields].map(([key, [, control]]) => [key, key === "name" ? control.value : Number(control.value)]));
+    data.steps = [...steps.children].map(item => item.readStep());
+    await save(data, seedField.hidden ? "" : seed.value, true).catch(error => {
+      const matchingField = [...fields].find(([key]) => error.message.includes(key));
+      if (/scenario name/i.test(error.message)) fieldProblem(fields.get("name")[1], error.message);
+      else if (matchingField) fieldProblem(matchingField[1][1], error.message);
+      else if (!seedField.hidden && /seed/i.test(error.message)) fieldProblem(seed, error.message);
+      else throw error;
+    });
+  }}, node("div", {class: "scenario-fields"}, [...fields.values()].map(([container]) => container)), steps,
+    button("Add step", () => addStep({outcome: 503, delay_ms: 0})?.querySelector("input").focus()), seedField);
+}
+
+function resilienceResult(artifact) {
+  const data = JSON.parse(artifact.text);
+  const [formatField, format] = field("Resilience export format", "select", {}, [
+    option("json", "JSON", "json"), ...(artifact.plain ? [option("text", "Text", "json")] : [])
+  ]);
+  const evidence = data.cases ? [
+    hint(`${caption(data.cases[0]?.source)} · final status ${data.final_status ?? "unavailable"} · ${data.dependency_attempts ?? data.events?.length ?? 0} attempts · ${data.client_elapsed_ms ?? data.simulated_elapsed_ms ?? 0} ms`),
+    data.cases.flatMap(entry => entry.assertions.map(assertion => assertionRow(assertion, entry.source))),
+    data.events?.length ? node("details", {}, node("summary", {}, "Attempt timeline"),
+      node("ol", {}, data.events.map(event => node("li", {}, `Attempt ${event.attempt} · ${event.outcome} · ${event.elapsed_ms} ms`)))) : null
+  ] : [
+    node("p", {}, "Linked scan and proxy evidence for ", pathLabel(data.operation), " · ", data.scan_state),
+    hint(`${data.findings.length} scan findings · ${data.resilience_assertions.length} resilience assertions`),
+    node("details", {}, node("summary", {}, "Correlation identifiers and checks"), node("pre", {}, JSON.stringify(data, null, 2)))
+  ];
+  return node("section", {class: "panel"}, heading("Resilience evidence", "h3"), evidence,
+    node("details", {}, node("summary", {}, "Export resilience evidence"), formatField,
+      button("Download resilience evidence", () => download(format.value === "text" ? artifact.plain : artifact))));
+}
+
+function simulationActions(call, context, selected, showResult) {
+  const [clientField, client] = field("Simulation client", "select", {}, [
+    option("retry", "Retry", context.client), option("single", "Single attempt", context.client)
+  ]);
+  client.addEventListener("change", () => { context.client = client.value; });
+  const next = hint("");
+  const replay = form({label: "Simulate scenario", pending: "Running simulated client…", async run() {
+    showResult(await call("simulate", {scenario: selected().text, client: client.value, include_text: true}));
+  }}, clientField, next);
+  function update() {
+    const item = selected();
+    const forward = item?.steps.some(step => step.outcome === "forward");
+    replay.querySelector("[type=submit]").disabled = !item || forward;
+    next.textContent = !item ? "Choose and save a concrete scenario to simulate." :
+      forward ? "This sequence forwards to an upstream. Choose Measure a real client." : "";
   }
-  scenarioSelect.addEventListener("change", () => {
-    if (stored[scenarioSelect.value]) showScenario(stored[scenarioSelect.value]);
-  });
-  if (scenario) showScenario(scenario);
-  function selectedScenario() {
-    if (!scenario) throw new Error("Prepare or select a scenario first.");
-    return scenario.text;
-  }
-  function showResult(artifact) {
-    const parsed = artifact.type === "application/json" ? JSON.parse(artifact.text) : null;
-    replace(result, heading("Resilience evidence", "h3"),
-      parsed?.cases ? [hint(`${caption(parsed.cases[0]?.source)} · final status ${parsed.final_status ?? "unavailable"} · ${parsed.dependency_attempts ?? parsed.events?.length ?? 0} attempts · ${parsed.client_elapsed_ms ?? parsed.simulated_elapsed_ms ?? 0} ms`),
-        parsed.cases.flatMap(entry => entry.assertions.map(assertion => assertionRow(assertion, entry.source))),
-        parsed.events?.length ? node("ol", {}, parsed.events.map(event => node("li", {}, `Attempt ${event.attempt} · ${event.outcome} · ${event.elapsed_ms} ms`))) : null] :
-        node("pre", {}, parsed ? JSON.stringify(parsed, null, 2) : artifact.text),
-      button("Download resilience evidence", () => download(artifact)));
-  }
-  const [clientField, client] = field("Simulation client", "select", {}, [option("retry", "Retry", "retry"), option("single", "Single attempt", "retry")]);
-  const [formatField, format] = field("Result format", "select", {}, [option("json", "JSON", "json"), option("text", "Text", "json")]);
-  const [upstreamField, upstream] = field("Upstream loopback origin", "input", {type: "url", value: state.project.origin, required: true});
-  const [portField, port] = field("Proxy port (0 chooses a free port)", "input", {type: "number", min: 0, max: 65535, value: 0, required: true});
+  return {content: node("section", {class: "panel"}, heading("Replay the sequence", "h3"), replay), update};
+}
+
+function measurementActions(call, context, project, runs, selected, showResult) {
+  const [upstreamField, upstream] = field("Upstream loopback origin", "input", {type: "url", value: context.upstream ?? project.origin, required: true});
+  const [portField, port] = field("Proxy port (0 chooses a free port)", "input", {type: "number", min: 0, max: 65535, value: context.port ?? 0, required: true});
   const [authField, authorized] = checkbox("I authorize GET /dependency on this loopback upstream", {required: true});
-  async function showProxy() {
-    clearTimeout(proxyTimer);
-    const status = await projectApi("resilience/proxy-status");
-    if (!connection.isConnected || projectId !== state.project?.id) return;
-    const ready = status.events.find(event => event.event === "ready");
-    const finished = status.events.find(event => event.event === "finished");
-    replace(connection, hint(status.running ? "Proxy running" : finished ? caption(finished.reason) : "Proxy stopped"),
-      ready ? code(ready.origin + "/dependency") : null,
-      ready ? hint("Configure the demo client’s dependency URL to this address. Review a single live case in Operations to associate its measurement.") : null,
-      status.events.filter(event => event.event === "step").map(event => node("p", {}, `Attempt ${event.attempt} · ${event.status ?? event.outcome} · ${event.elapsed_ms} ms`)),
-      ready ? button("Download proxy trace", event => work(event.currentTarget, "Reading trace…", async () => download(await projectApi("resilience/proxy-trace")))) : null);
-    if (status.running) proxyTimer = setTimeout(() => {
-      if (connection.isConnected) showProxy().catch(error => {message.textContent = error.message;});
-    }, 850);
-  }
-  setTimeout(() => showProxy().catch(error => {message.textContent = error.message;}), 0);
-  const [traceField, trace] = fileField("Saved proxy trace (optional when using the current proxy)", ".jsonl");
+  upstream.addEventListener("input", () => { context.upstream = upstream.value; authorized.checked = false; });
+  port.addEventListener("input", () => { context.port = port.value; authorized.checked = false; });
+  const connection = node("div", {class: "proxy-status"});
+  const next = hint("");
+  let status = null;
+  let proxyTimer;
+  let reviewedScenario;
+  const start = form({label: "Start proxy", pending: "Starting local proxy…", async run() {
+    await call("proxy-start", {scenario: selected().text, upstream: upstream.value, port: Number(port.value), authorized: authorized.checked});
+    authorized.checked = false;
+    context.measurementLinked = false;
+    await refreshProxy();
+  }}, upstreamField, node("details", {}, node("summary", {}, "Advanced"), portField), authField, next);
+  const stop = button("Stop proxy", event => work(event.currentTarget, "Stopping proxy…", async () => {
+    await call("proxy-stop");
+    await refreshProxy();
+  }));
+  const proxyTools = node("section", {class: "panel"}, heading("Start the measurement proxy", "h3"), start, connection, stop);
+
+  const [traceField, trace] = fileField("Saved proxy trace", ".jsonl");
   const [observationField, observation] = fileField("Client observation", ".json");
-  const [runField, runSelect] = field("Measurement from a run", "select", {},
-    [option("", "Upload a measurement", ""), ...state.runs.filter(run => run.kind === "scan").map(run => option(run.id, `${run.started} · ${run.scope}`, ""))]);
   const [scanField, scan] = fileField("Saved scan evidence", ".json");
   const [assessmentField, assessmentFile] = fileField("Saved proxy assessment", ".json");
-  const [correlationField, correlateRun] = field("Scan evidence from history", "select", {},
-    [option("", "Upload scan evidence", ""), ...state.runs.filter(run => run.kind === "scan").map(run => option(run.id, `${run.started} · ${run.scope}`, ""))]);
+  const external = node("details", {class: "details"}, node("summary", {}, "Import existing evidence"),
+    observationField, traceField, scanField, assessmentField);
+  const measured = runs.filter(run => run.kind === "scan" && run.has_observation);
+  const defaultRun = measured.some(run => run.id === context.measurementRun) ? context.measurementRun :
+    measured.length === 1 ? measured[0].id : "";
+  const [runField, runSelect] = field("Measurement from a run", "select", {}, [
+    option("", "Choose a measured run", defaultRun), ...measured.map(run => option(run.id, runLabel(run), defaultRun))
+  ]);
+  const scans = runs.filter(run => run.kind === "scan" && run.has_evidence);
+  const defaultScan = context.scanRun ?? defaultRun;
+  const [scanRunField, scanRun] = field("Scan evidence from history", "select", {}, [
+    option("", "Choose scan evidence", defaultScan), ...scans.map(run => option(run.id, runLabel(run), defaultScan))
+  ]);
+  runSelect.addEventListener("change", () => {
+    context.measurementRun = runSelect.value;
+    context.measurementLinked = false;
+    if (!context.scanRun || scans.some(run => run.id === runSelect.value)) {
+      scanRun.value = runSelect.value;
+      context.scanRun = scanRun.value;
+    }
+    update();
+  });
+  scanRun.addEventListener("change", () => { context.scanRun = scanRun.value; update(); });
+  for (const input of [trace, observation, scan, assessmentFile]) input.addEventListener("change", update);
   async function measurement() {
-    return runSelect.value ? {run: runSelect.value} : {observation: await read(observation.files[0])};
+    if (observation.files[0]) return {observation: await read(observation.files[0])};
+    return {run: runSelect.value};
   }
-  return node("div", {},
-    node("div", {class: "settings-grid"},
-      node("section", {class: "panel"}, heading("Scenario"), scenarioFile,
-        form({label: "Prepare and save scenario", pending: "Materializing scenario…", async run() {
-          const values = Object.fromEntries(Object.entries(scenarioFields).map(([key, [,control]]) => [key, key === "name" ? control.value : Number(control.value)]));
-          values.steps = [...steps.children].map(item => item.readStep());
-          const template = input.files[0] ? await read(input.files[0]) : values;
-          const result = await projectApi("resilience/scenario", {scenario: template, seed: seed.value, save: true});
-          stored[result.name] = result;
-          if (![...scenarioSelect.options].some(item => item.value === result.name)) scenarioSelect.append(option(result.name, result.name, result.name));
-          scenarioSelect.value = result.name;
-          showScenario(result);
-        }},
-        importField, node("details", {open: true}, node("summary", {}, "Scenario editor"),
-          Object.values(scenarioFields).map(([control]) => control), steps, button("Add step", () => addStep())),
-        seedField), preview),
-      node("section", {class: "panel"}, heading("Replay and measure"), formatField,
-        form({label: "Simulate scenario", pending: "Running simulated client…", async run() {
-          showResult(await projectApi("resilience/simulate", {scenario: selectedScenario(), client: client.value, format: format.value}));
-        }}, clientField),
-        form({label: "Start proxy", pending: "Starting bounded local proxy…", async run() {
-          await projectApi("resilience/proxy-start", {scenario: selectedScenario(), upstream: upstream.value, port: Number(port.value), authorized: authorized.checked});
-          await showProxy();
-        }}, upstreamField, portField, authField),
-        connection,
-        button("Stop proxy", event => work(event.currentTarget, "Stopping proxy…", async () => {
-          await projectApi("resilience/proxy-stop");
-          await showProxy();
-        }))),
-      node("section", {class: "panel"}, heading("Assess and correlate"), traceField, runField, observationField,
-        node("div", {class: "actions"},
-          button("Link client measurement", event => work(event.currentTarget, "Linking observation…", async () => {
-            await projectApi("resilience/proxy-link", await measurement());
-            await showProxy();
-          })),
-          button("Assess client", event => work(event.currentTarget, "Assessing observation…", async () => {
-            const artifact = await projectApi("resilience/assess", {scenario: selectedScenario(), trace: trace.files[0] ? await read(trace.files[0]) : "", ...await measurement(), format: "json"});
-            assessment = artifact.text;
-            showResult(artifact);
-          }))),
-        form({label: "Correlate", pending: "Correlating evidence…", async run() {
-          const source = correlateRun.value ? {run: correlateRun.value} : {scan: await read(scan.files[0])};
-          showResult(await projectApi("resilience/correlate", {...source,
-            assessment: assessmentFile.files[0] ? await read(assessmentFile.files[0]) : assessment, format: format.value}));
-        }}, correlationField, scanField, assessmentField))
-    ), result);
+  const availability = hint("");
+  const correlateHint = hint("");
+  const link = button("Link client measurement", event => work(event.currentTarget, "Linking observation…", async () => {
+    await call("proxy-link", await measurement());
+    context.measurementLinked = true;
+    await refreshProxy();
+  }).finally(update));
+  const assess = button("Assess client", event => work(event.currentTarget, "Assessing observation…", async () => {
+    const artifact = await call("assess", {scenario: selected().text, trace: trace.files[0] ? await read(trace.files[0]) : "",
+      ...await measurement(), include_text: true});
+    context.assessment = artifact.text;
+    showResult(artifact);
+    update();
+  }));
+  const correlate = button("Correlate", event => work(event.currentTarget, "Correlating evidence…", async () => {
+    showResult(await call("correlate", {...(scan.files[0] ? {scan: await read(scan.files[0])} : {run: scanRun.value}),
+      assessment: assessmentFile.files[0] ? await read(assessmentFile.files[0]) : context.assessment, include_text: true}));
+  }));
+  const traceDownload = button("Download proxy trace", event => work(event.currentTarget, "Reading trace…", async () => {
+    download(await call("proxy-trace"));
+  }));
+  function update() {
+    const scenario = selected();
+    if (reviewedScenario !== scenario?.text) {
+      reviewedScenario = scenario?.text;
+      authorized.checked = false;
+    }
+    const ready = status?.events.some(event => event.event === "ready");
+    const running = status?.running;
+    const haveMeasurement = Boolean(runSelect.value || observation.files[0]);
+    stop.hidden = !running;
+    start.hidden = Boolean(running);
+    start.querySelector("[type=submit]").disabled = !selected() || status == null;
+    next.textContent = !selected() ? "Choose a scenario before starting a proxy." : "";
+    link.disabled = !haveMeasurement || !running || !ready || context.measurementLinked;
+    assess.disabled = !selected() || !haveMeasurement || !(trace.files[0] || (ready && !running));
+    traceDownload.hidden = !ready;
+    correlate.disabled = !(context.assessment || assessmentFile.files[0]) || !(scanRun.value || scan.files[0]);
+    availability.textContent = !haveMeasurement ? "Measure a request in Operations or import a client observation." :
+      running ? (context.measurementLinked ? "Waiting for the proxy to finish." : "Link the measurement to finish the proxy trace.") :
+      assess.disabled ? "Choose the matching scenario and a saved proxy trace." : "The measurement can be assessed.";
+    correlateHint.textContent = correlate.disabled ? "Select scan evidence and complete or import a proxy assessment." : "";
+  }
+  async function refreshProxy() {
+    clearTimeout(proxyTimer);
+    const latest = await call("proxy-status");
+    if (!connection.isConnected) return;
+    const changed = JSON.stringify(status) !== JSON.stringify(latest);
+    status = latest;
+    const ready = status.events.find(event => event.event === "ready");
+    const finished = status.events.find(event => event.event === "finished");
+    const attempts = status.events.filter(event => event.event === "step");
+    if (changed) replace(connection, node("p", {class: "proxy-label", role: "status"}, status.running ? (ready ? "Proxy running" : "Waiting for proxy") :
+      finished ? `Proxy stopped · ${caption(finished.reason)}` : "Proxy stopped"),
+      ready && status.running ? node("p", {}, code(ready.origin + "/dependency"), node("span", {class: "quiet"}, " · ", code(ready.case))) : null,
+      ready && status.running ? hint("Use this as the client’s dependency URL. In Operations, review one live case and associate the request with the proxy.") : null,
+      ready && status.running ? node("a", {href: `#${project.id}/0`}, "Open Operations") : null,
+      attempts.length ? node("ol", {}, attempts.map(event => node("li", {}, `${event.status ?? event.outcome} · ${event.elapsed_ms} ms`))) : null);
+    update();
+    if (status.running) proxyTimer = setTimeout(checkProxy, 550);
+  }
+  function checkProxy() {
+    if (connection.isConnected) refreshProxy().catch(error => {
+      status = {running: false, events: []};
+      replace(connection, hint(error.message));
+      update();
+    });
+  }
+  setTimeout(checkProxy, 0);
+  return {content: [proxyTools,
+    node("section", {class: "panel"}, heading("Evaluate client evidence", "h3"), runField, availability,
+      node("div", {class: "case-actions"}, link, assess, traceDownload), external),
+    node("section", {class: "panel"}, heading("Correlate with a scan", "h3"), scanRunField, correlateHint, correlate)], update};
 }
 
 window.addEventListener("hashchange", () => work(null, "Opening EndNext…", () => loadPage(true)));

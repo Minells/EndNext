@@ -88,8 +88,15 @@ def review(
         if format:
             raise InputError("Choose a supported export format.")
         model = load_dashboard(current, before, waived)
+        diff = model.comparison.diff if model.comparison is not None else None
         return {
             "model": asdict(model),
             "raw": json.loads(report),
             "observed": observation is not None,
+            "comparison_status": {
+                "blocking": diff.blocking_regressions,
+                "incomplete": diff.incomplete_verification,
+            }
+            if diff is not None
+            else None,
         }

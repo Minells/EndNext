@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -10,6 +11,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--regression-file", type=Path)
+    parser.add_argument("--slow-file", type=Path)
     parser.add_argument("--dependency-file", type=Path)
     args = parser.parse_args()
     contract = json.loads(Path(__file__).with_name("items.openapi.json").read_text())
@@ -80,6 +82,13 @@ def main() -> None:
                 "/service/items",
                 "/service/items/sample",
             }:
+                if (
+                    self.path == "/items/sample"
+                    and args.slow_file is not None
+                    and args.slow_file.exists()
+                ):
+                    args.slow_file.write_text("request started", encoding="utf-8")
+                    time.sleep(5)
                 regression = (
                     args.regression_file is not None and args.regression_file.exists()
                 )
@@ -91,7 +100,10 @@ def main() -> None:
             self.send_header("Content-Type", media)
             self.send_header("Content-Length", str(len(encoded)))
             self.end_headers()
-            self.wfile.write(encoded)
+            try:
+                self.wfile.write(encoded)
+            except BrokenPipeError:
+                return
 
         def log_message(self, *_: object) -> None:
             return

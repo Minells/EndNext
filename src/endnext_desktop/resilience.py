@@ -4,13 +4,14 @@ import json
 import signal
 import subprocess
 import tempfile
+import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from endnext.inputs import MAX_BYTES, InputError, Json, JsonObject, decode_json
 from endnext.resilience_evidence import ClientObservation, ProxyReference
-from endnext.resilience_scenario import Scenario
+from endnext.resilience_scenario import Scenario, materialize_scenario
 
 type Invoke = Callable[[list[str], Path], bytes]
 type Start = Callable[[list[str], Path], subprocess.Popen[bytes]]
@@ -104,6 +105,37 @@ def scenario_document(data: JsonObject) -> str:
         else:
             lines.extend(step(raw).split(", "))
     return "\n".join(lines) + "\n"
+
+
+def inspect_scenario(path: Path) -> JsonObject:
+    content = path.read_bytes()
+    try:
+        document = tomllib.loads(content.decode("utf-8-sig"))
+    except (ValueError, RecursionError):
+        raise InputError(
+            "The resilience scenario contains invalid UTF-8 TOML."
+        ) from None
+    steps = document.get("steps")
+    template = isinstance(steps, list) and any(
+        isinstance(step, dict) and "alternatives" in step for step in steps
+    )
+    if template:
+        # Validate every alternative using the same parser as seeded generation.
+        try:
+            materialize_scenario(path, 0)
+        except InputError as error:
+            # The preview has no seed yet. A different concrete selection can fit the limit.
+            if str(error) != "The scenario exceeds 60000 ms of simulated latency.":
+                raise
+    else:
+        Scenario.load(path, allow_forward=True)
+    return {
+        "name": document["name"],
+        "template": template,
+        "editor": {
+            key: value for key, value in document.items() if key != "generation"
+        },
+    }
 
 
 class Resilience:
@@ -216,6 +248,8 @@ class Resilience:
             )
             scenario_path = target / "scenario.toml"
             scenario_path.write_text(content, encoding="utf-8")
+            if action == "inspect":
+                return inspect_scenario(scenario_path)
             if action in {"generate", "scenario"}:
                 seed = text("seed")
                 if action == "generate" or seed:
@@ -269,9 +303,16 @@ class Resilience:
             if output_format not in {"text", "json"}:
                 raise InputError("Choose JSON or text output.")
             result = self.invoke([*args, "--format", output_format], target).decode()
-            return {
+            artifact: JsonObject = {
                 "text": result,
                 "name": f"endnext-{action}."
                 + ("json" if output_format == "json" else "txt"),
                 "type": "application/json" if output_format == "json" else "text/plain",
             }
+            if output_format == "json" and data.get("include_text") is True:
+                artifact["plain"] = {
+                    "text": self.invoke([*args, "--format", "text"], target).decode(),
+                    "name": f"endnext-{action}.txt",
+                    "type": "text/plain",
+                }
+            return artifact

@@ -14,10 +14,10 @@
 | T4 | Eccezioni e contratto | Aggiungere eccezione motivata e ricaricare lo schema | exceptions, baseline, contract | Eccezione attiva e scaduta; caso da rivedere dopo modifica | Refresh e impronta della revisione precedente. Eccezione attiva e scaduta in pytest. |
 | T4 | Confronto, copertura e export | Rieseguire un caso; salvare report e HTML | reporting, baseline, dashboard | Atteso/osservato, scope singolo, HTML offline, formati CLI | Riesecuzione singola, campo e tipi, HTML aperto dal browser in modalità offline. |
 | T5 | Fixture, check e suite | Comporre o importare osservazione e avviare suite | api_v1, suite, inputs | Corpus, body e media, accesso e cache, fixture mancante | Corpus Django Ninja, corpus FastAPI, caso mancante, check singolo e suite in pytest. |
-| T5 | Cattura HTTPX e parità offline | Associare una risposta già osservata, esportare e reimportare | httpx_adapter, suite | POST osservato senza invio; consenso e provenienza | Cattura sintetica POST con `capture_response`, consenso, export e reimport in pytest. |
+| T5 | Cattura HTTPX e parità offline | Usare **Attach response** dall’operazione, esportare e reimportare la suite | httpx_adapter, suite | POST osservato senza invio; consenso e provenienza | Cattura sintetica POST con `capture_response`, consenso, export e reimport in pytest. |
 | T6 | Editor, generazione e simulazione | Comporre scenario, scegliere seed, visualizzare sequenza e simulare | resilience_scenario, resilience | Seed ripetibile, single/retry, input incompatibile | Generazione con seed 42 in browser. Seed oltre 2⁵³ e replay deterministico in pytest. |
 | T6 | Proxy e misura reale | Avviare proxy, associare misura/trace, arrestare | resilience_proxy, resilience_evidence, scan | Demo misurato, trace incompatibile e rilascio porta | Misura del demo e timeout del proxy collaudati. Trace incompatibile e arresto manuale con rilascio porta provati. |
-| T6 | Correlazione | Collegare run live e assessment | correlation | Corrispondenza reale e identificativi incompatibili | Correlazione misurata da Chromium e `test_resilience_editor_seed_measurement_assessment_correlation`. |
+| T6 | Correlazione | Collegare run live e assessment | correlation | Corrispondenza reale e identificativi incompatibili | Correlazione misurata da Chromium e WebKit e `test_resilience_editor_seed_measurement_assessment_correlation`. |
 | T7 | Gate e prestazioni | Completare due visite e sessione offline | CI, launcher, desktop | Installazione pulita, ≥1.000 asserzioni, screenshot e gate invariati | Bundle estratto e firmato ad hoc, gate locali e misure su 1.000 asserzioni. |
 
 ## Registro di esecuzione
@@ -45,30 +45,83 @@ L'artefatto di questa sessione è per macOS su Apple Silicon, con firma ad hoc p
 
 ### Prima visita
 
-1. Avviare la propria API. In EndNext usare **Connect an API** con la radice del servizio, l'indirizzo della documentazione Swagger o l'URL diretto dello schema. Il servizio deve essere in loopback con porta esplicita. Per un contratto su disco scegliere **Use a schema URL or import a file**.
-2. In **Operations**, controllare inventario e risposte dichiarate. Il caso iniziale è proposto per le operazioni GET. Esaminare i valori degli esempi e confermare solo quelli che corrispondono a risorse disponibili. Se il contratto dichiara più esiti positivi, impostare quello previsto per il caso.
-3. Selezionare **Review live run**. Controllare destinazione, richieste, casi saltati e budget. Autorizzare il perimetro e avviare. **Runs** indica le verifiche eseguite, gli skip e le operazioni in attesa di evidenza.
+1. In **Connect an API** inserire nel campo **Local service URL** la radice del
+   servizio, l'indirizzo Swagger o l'URL dello schema. Il servizio deve essere
+   in loopback con porta esplicita. Dopo un errore, **Use explicit schema URL**
+   conserva l'indirizzo e permette di correggerlo. Per lavorare da disco usare
+   **Import OpenAPI file**.
+2. In **Operations**, il filtro aggiorna inventario e dettaglio mantenendo
+   la selezione dei casi. Leggere lo stato sotto ogni operazione. Per il demo,
+   **Set item ID** apre il caso sul campo da completare. Le risposte e le
+   dichiarazioni di sicurezza si trovano in **Contract details**.
+3. In **Project settings** si configurano ambito, budget e profili. L'elenco
+   dei profili mostra se la credenziale è disponibile nella sessione.
+   **Clear credential** rimuove il valore dalla sessione.
+4. Leggere nella barra di **Operations** i casi selezionati, le richieste
+   pianificate e il budget. Aprire **Review live run**, controllare
+   destinazione e casi saltati, e autorizzare le richieste elencate.
+   **Runs** mostra esecuzione, esiti e copertura.
 
 ### Seconda visita
 
-1. In **Runs**, aprire una verifica di riferimento e scegliere **Use as baseline**. Dopo una modifica alla propria API, aprire il progetto da **Recent projects**. **Run again** riporta alla verifica della selezione precedente.
-2. Aprire la nuova esecuzione. **Baseline comparison** rende disponibili i cambiamenti per caso e regola. Per un errore di tipo, il percorso del campo collega il tipo atteso e quello osservato.
-3. **Review single-case rerun** esegue solo quel caso con una nuova autorizzazione. Il riepilogo mostra il perimetro e il numero di asserzioni confrontabili. Per condividere un risultato usare **Download export**. L'HTML si apre anche senza rete.
+1. In **Runs**, aprire l'esecuzione di riferimento e scegliere **Use as
+   baseline**. **Run history and baseline** permette di selezionare una
+   baseline dallo storico. Dopo una modifica all'API, tornare a **Recent
+   projects** e scegliere **Run again** per rivedere la selezione precedente.
+2. Aprire il nuovo risultato. **Baseline comparison** mette in evidenza la
+   prima nuova regressione con operazione, campo, atteso e osservato. Il
+   confronto mostra separatamente i controlli confrontabili e quelli
+   non verificati. Aprire gli altri finding o **Case evidence** per gli
+   ulteriori controlli.
+3. **Review single-case rerun** apre una nuova anteprima per il solo caso.
+   Il risultato ne indica il perimetro. **Run details** conserva timestamp e
+   trasporto. In **Export evidence** scegliere, per esempio, **Standalone
+   HTML**, che si apre anche offline.
 
-Per riprodurre le due visite con i dati sintetici del repository, avviare il servizio demo:
+Per riprodurre le due visite con i dati sintetici del repository, avviare il
+servizio demo:
 
 ```sh
-python3 examples/desktop_demo.py --regression-file /tmp/endnext-demo-regression
+demo_dir=$(mktemp -d)
+printf '%s\n' "$demo_dir"
+python3 examples/desktop_demo.py --regression-file "$demo_dir/regression"
 ```
 
-Collegare `http://127.0.0.1:8000/docs`. Verificare `GET /items`, quindi completare `GET /items/{id}` con `sample` e scegliere la nuova esecuzione come baseline. Creare il file indicato con `touch /tmp/endnext-demo-regression`. Il servizio restituisce una stringa nel campo `/quantity` dal momento in cui il file esiste. Riaprire l'app e ripetere. I comandi qui avviano e modificano il solo servizio sintetico, come farebbe il proprietario di un'API reale.
+Collegare `http://127.0.0.1:8000/docs`. Verificare `GET /items`, quindi
+completare `GET /items/{id}` con `sample` e scegliere la nuova esecuzione come
+baseline. In un altro terminale, creare il file `regression` nella directory
+temporanea stampata dal comando. Il demo restituirà una
+stringa nel campo `/quantity`. Riaprire l'app e ripetere la verifica.
 
 ### Suite offline, catture e resilienza
 
-- Importare un contratto fuori rete o aprire un progetto esistente. In **Operations**, **Add offline case** accetta una risposta da file o da editor. Si possono indicare stato e tipo del body, aspettative di accesso e cache. Una fixture mancante resta un caso del piano.
-- In **Project settings**, **Attach captured response** associa una fixture al metodo e al path dichiarati. Richiede il consenso perché il progetto conserva il body. L'adattatore Python esistente può produrre la fixture da un oggetto `httpx.Response` già ottenuto. [Esempio del corpus](../examples/capture_framework_corpus.py) · [API Python](PYTHON_API.md)
-- **Import offline suite** accetta il bundle GUI oppure una suite TOML esistente e i suoi file. **Export offline bundle** include configurazione e fixture. Gli export in **Runs** contengono le evidenze elaborate dal motore.
-- In **Resilience**, preparare uno scenario o scegliere un template e un seed. **Simulate scenario** prova il client sintetico. Per una misura reale, avviare il proxy con un upstream locale autorizzato e configurare il client esterno con l'indirizzo mostrato. In **Operations**, associare al proxy un singolo caso live. Tornare a **Resilience** per collegare la misura selezionata, valutarla e correlare il report dello scan con quello del proxy. È possibile allegare trace e misura già esistenti.
+- Per associare una risposta già osservata, aprire l'operazione e scegliere
+  **Attach response**. **Response source** permette di usare un file JSON o
+  inserire status, tipo media e body. **Response details** apre lo stato del
+  body, le aspettative di accesso e le direttive cache. Confermare il
+  salvataggio della risposta nel progetto. Il file deve corrispondere al
+  metodo e al path selezionati. [Esempio del corpus](../examples/capture_framework_corpus.py) · [API Python](PYTHON_API.md)
+- In **Import / Export**, **Import offline suite** accetta il bundle GUI o
+  una suite TOML e le relative fixture. Si possono esportare il bundle
+  offline e una policy salvata. Per registrare un'eccezione su un singolo
+  finding usare **Record an exception** in **Runs**.
+- In **Resilience** scegliere **Simulate a scenario** o **Measure a real
+  client**. Si può riutilizzare uno scenario, crearne uno o visualizzare
+  l'anteprima di un file da **Import scenario**. I template con alternative
+  richiedono un seed. **Edit a copy** carica nel modulo i valori mostrati
+  nell'anteprima e salva la sequenza materializzata con un nuovo nome.
+- Per la simulazione, scegliere il comportamento del client e lanciare
+  **Simulate scenario**. Leggere esiti e tentativi nella GUI e scegliere
+  il formato in **Export resilience evidence**.
+- Per la misura reale, autorizzare l'upstream e usare **Start proxy**. La
+  porta viene assegnata automaticamente. **Advanced** consente di sceglierla.
+  Usare l'indirizzo mostrato come URL della dipendenza del client. In
+  **Operations**, rivedere un singolo caso live e selezionare **Associate this
+  request with the running resilience proxy**. Tornare a **Resilience**,
+  collegare la misura proposta da **Measurement from a run**, quindi usare
+  **Assess client** e **Correlate**. Per caricare artefatti esterni aprire
+  **Import existing evidence**. **Stop proxy** arresta una misura in corso.
+  L'indirizzo del proxy resta visibile al ritorno finché il proxy è attivo.
 
 ## Costruzione e collaudo locale
 
@@ -82,6 +135,10 @@ Da un ambiente di sviluppo che contiene EndNext, installare il build tool `pyins
 ```
 
 I test desktop con server sintetici richiedono accesso locale a loopback. Per i collaudi di interfaccia, usare Playwright e axe come descritto in [CONTRIBUTING.md](../CONTRIBUTING.md), poi eseguire `node tests/browser/desktop.cjs`. Per il bundle, impostare `ENDNEXT_DESKTOP` al percorso interno `Contents/MacOS/EndNext` del bundle copiato fuori dal checkout. `ENDNEXT_SCREENSHOTS` sceglie dove conservare le schermate.
+Con `ENDNEXT_VISUAL_MATRIX=1` il test salva Operations, Runs e Resilience a
+375, 768 e 1440 px in entrambi i temi, e a zoom 200% sul viewport desktop.
+`ENDNEXT_LEGACY_DATA_DIR` punta a un archivio di prova del commit precedente
+per verificare la riapertura su una copia del database.
 
 ## Decisioni e limiti
 

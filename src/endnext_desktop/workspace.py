@@ -371,6 +371,8 @@ class Workspace:
             folder = Path(temp)
             config = self._prepare(project, contract, data, folder, "plan")
             plan = decode_json(invoke("plan", [temp], folder), "plan")
+        if data.get("summary") is True:
+            return plan
         now = time.monotonic()
         self.previews = {key: val for key, val in self.previews.items() if val[2] > now}
         if len(self.previews) >= 128:
@@ -536,10 +538,13 @@ class Workspace:
                 "id": run,
                 "started": started,
                 "state": state,
+                "has_evidence": bool(has_evidence),
+                "has_observation": bool(has_observation),
                 **decode_json(payload.encode(), "run"),
             }
-            for run, started, state, payload in self.db.execute(
-                "SELECT id,started,state,payload FROM runs WHERE project=? ORDER BY rowid DESC LIMIT 100",
+            for run, started, state, payload, has_evidence, has_observation in self.db.execute(
+                "SELECT id,started,state,payload,evidence IS NOT NULL,observation IS NOT NULL "
+                "FROM runs WHERE project=? ORDER BY rowid DESC LIMIT 100",
                 (identifier,),
             )
         ]
@@ -575,6 +580,8 @@ class Workspace:
             }
         }
         name = string(case, "name")
+        if data.get("create") is True and name in self._cases(project):
+            raise InputError("That case name already exists. Choose a different name.")
         fixtures = object_value(project["fixtures"])
         if raw_case.get("enabled") is False:
             case["enabled"] = False
@@ -587,7 +594,19 @@ class Workspace:
             raise InputError("Choose a fixture already saved in this project.")
         if "observation" in data:
             observed = object_value(data["observation"])
-            Fixture.from_document(observed, filename="editor.json")
+            parsed = Fixture.from_document(observed, filename="editor.json")
+            if data.get("create") is not None:
+                if data.get("consent") is not True:
+                    raise InputError(
+                        "Confirm saving the captured response in this project."
+                    )
+                if (
+                    f"{parsed.method.upper()} {parsed.path_template}"
+                    != case["operation"]
+                ):
+                    raise InputError(
+                        "Choose a response with the same method and path template as this operation."
+                    )
             observed = {
                 key: val
                 for key, val in observed.items()
@@ -706,9 +725,13 @@ class Workspace:
             ):
                 if not isinstance(resilience_result, dict):
                     raise InputError("The scenario could not be saved.")
-                object_value(project["scenarios"])[str(resilience_result["name"])] = (
-                    resilience_result
-                )
+                scenarios = object_value(project["scenarios"])
+                name = str(resilience_result["name"])
+                if data.get("create") is True and name in scenarios:
+                    raise InputError(
+                        "That scenario name already exists. Choose a different name."
+                    )
+                scenarios[name] = resilience_result
                 self._save(project, contract)
             return resilience_result
         if path == "/api/exception":
