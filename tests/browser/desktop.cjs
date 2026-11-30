@@ -86,15 +86,15 @@ async function flow(engine, service) {
     await visible(page.getByRole("heading", {name: "Connect an API"}));
     await accessibility(page);
     await page.screenshot({path: path.join(shots, `${engine.name()}-home.png`)});
-    await connect(page, service + "/incompatible.json");
-    await visible(page.getByRole("status").getByText(/Only OpenAPI 3.1/));
+    await verifyConnectionRecovery(page, service);
     await connect(page, service + "/docs");
-    await visible(page.getByRole("heading", {name: "Items", exact: true}));
+    await visible(page.getByRole("heading", {name: "Items", exact: true, level: 1}));
     const hash = new URL(page.url()).hash;
     const operations = page.getByRole("navigation", {name: "Project"}).getByRole("link", {name: "Operations"});
     await visible(page.getByText("4 of 4 operations", {exact: true}));
     await verifyOperationFilter(page);
     await verifyBudget(page);
+    await verifyCredential(page);
     await accessibility(page);
     await runLive(page);
     await page.getByText("Run details", {exact: true}).click();
@@ -103,7 +103,9 @@ async function flow(engine, service) {
     await operations.click();
     await page.getByRole("button", {name: "GET /items/{id} Set item ID", exact: true}).click();
     await page.getByRole("button", {name: "Set item ID", exact: true}).click();
-    await page.getByLabel("id (path, required)").fill("sample");
+    const id = page.getByLabel("id (path, required)");
+    assert.equal(await id.evaluate(input => document.activeElement === input), true);
+    await id.fill("sample");
     await page.getByRole("button", {name: "Save case"}).click();
     await runLive(page);
     await page.getByText("Run details", {exact: true}).click();
@@ -165,6 +167,7 @@ async function flow(engine, service) {
     await visible(page.getByRole("heading", {name: "Case evidence"}));
     await visible(page.getByText("4 comparable checks", {exact: false}));
     await verifyIncompleteRegression(page);
+    await verifyPostCapture(page);
     await verifyOfflineAndResilience(page, desktop.url, engine.name());
     if (engine.name() === "chromium") await verifyMeasured(page, desktop.url);
     await verifyPerformance(page, engine.name());
@@ -173,6 +176,52 @@ async function flow(engine, service) {
     await browser.close();
     await stop(desktop.proc);
   }
+}
+
+async function verifyConnectionRecovery(page, service) {
+  const opened = () => visible(page.getByRole("heading", {name: "Items", exact: true, level: 1}));
+  const home = async () => {
+    await page.getByRole("link", {name: "Projects", exact: true}).click();
+    await visible(page.getByRole("heading", {name: "Connect an API"}));
+  };
+  const previous = service + "/incompatible.json";
+  await connect(page, previous);
+  await visible(page.getByText(/Only OpenAPI 3.1/));
+  assert.equal(await page.getByLabel("Local service URL").getAttribute("aria-invalid"), "true");
+  await page.getByRole("button", {name: "Use explicit schema URL"}).click();
+  const schema = page.getByLabel("OpenAPI schema URL");
+  assert.equal(await schema.inputValue(), previous);
+  assert.equal(await schema.evaluate(input => document.activeElement === input), true);
+  await schema.fill(service + "/openapi.json");
+  await page.getByRole("button", {name: "Connect schema", exact: true}).click();
+  await opened();
+  await home();
+  await connect(page, service);
+  await opened();
+  await home();
+  await connect(page, service + "/service/guide");
+  await opened();
+  await visible(page.getByRole("button", {name: /GET \/service\/items Ready to review/}));
+  await home();
+}
+
+async function verifyCredential(page) {
+  const nav = page.getByRole("navigation", {name: "Project"});
+  await nav.getByRole("link", {name: "Project settings"}).click();
+  await page.getByLabel("Profile name").fill("synthetic");
+  const credential = page.getByLabel("Bearer credential for this session");
+  await credential.fill("invalid token");
+  await page.getByRole("button", {name: "Save profile"}).click();
+  await visible(page.getByText("Enter a valid bearer credential.", {exact: true}));
+  assert.equal(await credential.getAttribute("aria-invalid"), "true");
+  assert.equal(await credential.inputValue(), "invalid token");
+  await credential.fill("synthetic-token");
+  await page.getByRole("button", {name: "Save profile"}).click();
+  await visible(page.getByText("Credential set for this session", {exact: true}));
+  assert.equal(await page.getByLabel("Bearer credential for this session").inputValue(), "");
+  await page.getByRole("button", {name: "Clear credential for synthetic"}).click();
+  await visible(page.getByText("No session credential", {exact: true}));
+  await nav.getByRole("link", {name: "Operations"}).click();
 }
 
 async function verifyOperationFilter(page) {
@@ -231,23 +280,53 @@ async function verifyIncompleteRegression(page) {
   await visible(page.getByText("single case", {exact: true}));
 }
 
+async function verifyPostCapture(page) {
+  const operations = page.getByRole("navigation", {name: "Project"}).getByRole("link", {name: "Operations"});
+  await operations.click();
+  await page.getByRole("button", {name: "POST /items/search Attach response", exact: true}).click();
+  await page.getByRole("button", {name: "Attach response", exact: true}).click();
+  await page.getByLabel("Response source").selectOption("file");
+  const capture = {case: "captured-search", method: "POST", path_template: "/items/search",
+    status: 200, media_type: "application/json", body_state: "complete", expected_status: 200, body: {quantity: 3}};
+  await page.getByLabel("Captured response file").setInputFiles({name: "search.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(capture))});
+  await page.getByRole("checkbox", {name: /Save this response body/}).check();
+  await page.getByRole("button", {name: "Save case"}).click();
+  await page.getByRole("button", {name: "Check attached response"}).click();
+  await visible(page.getByRole("heading", {name: "Case evidence"}));
+  await visible(page.getByText("PASS 4", {exact: true}));
+  await visible(page.getByText("single case", {exact: true}));
+}
+
 async function verifyOfflineAndResilience(page, url, engine) {
   await page.goto(url);
-  await page.getByText("Use a schema URL or import a file").click();
+  await page.getByText("Import OpenAPI file", {exact: true}).click();
   await page.getByLabel("OpenAPI file", {exact: true}).setInputFiles(path.join(root, "examples/framework_corpus/django-ninja/openapi.json"));
   await page.getByRole("button", {name: "Import OpenAPI"}).click();
   await visible(page.getByText("Offline project", {exact: true}));
   const link = name => page.getByRole("navigation", {name: "Project"}).getByRole("link", {name, exact: true});
-  await link("Project settings").click();
-  await page.getByLabel("Captured response", {exact: true}).setInputFiles(path.join(root, "examples/framework_corpus/django-ninja/add.json"));
-  await page.getByRole("checkbox", {name: /Save this response body/}).check();
-  await page.getByRole("button", {name: "Attach captured response"}).click();
-  await visible(page.getByRole("status").getByText("Captured response attached to its operation."));
-  await link("Operations").click();
+  await page.getByRole("button", {name: "Attach response", exact: true}).click();
+  const caseName = await page.getByLabel("Case name").inputValue();
+  assert.match(caseName, /^response-get-/);
+  await page.getByLabel("Response source").selectOption("file");
+  const captured = page.getByLabel("Captured response file");
+  const consent = page.getByRole("checkbox", {name: /Save this response body/});
+  await captured.setInputFiles(path.join(root, "examples/item-pass.json"));
+  await consent.check();
+  await page.getByRole("button", {name: "Save case"}).click();
+  await visible(page.getByText("Choose a response for this operation. The method and path template must match.", {exact: true}));
+  assert.equal(await captured.getAttribute("aria-invalid"), "true");
+  await captured.setInputFiles(path.join(root, "examples/framework_corpus/django-ninja/add.json"));
+  await consent.uncheck();
+  await page.getByRole("button", {name: "Save case"}).click();
+  await visible(page.getByText("Confirm that this response can be saved in the project.", {exact: true}));
+  await consent.check();
+  await page.getByRole("button", {name: "Save case"}).click();
+  await visible(page.getByRole("button", {name: "Check attached response"}));
   await page.getByRole("button", {name: "Review offline suite"}).click();
   await page.getByRole("button", {name: "Run offline suite", exact: true}).click();
   await visible(page.getByRole("heading", {name: "Case evidence"}));
   await visible(page.getByText("1/1 project operations with executed assertions", {exact: false}));
+  await verifyManualResponseAndBundle(page, link, caseName, engine);
   await link("Resilience").click();
   await page.getByLabel("Existing scenario or template").setInputFiles(path.join(root, "examples/resilience-template.toml"));
   await page.getByLabel("Seed for alternatives").fill("42");
@@ -259,6 +338,43 @@ async function verifyOfflineAndResilience(page, url, engine) {
   await page.screenshot({path: path.join(shots, `${engine}-resilience.png`)});
 }
 
+async function verifyManualResponseAndBundle(page, link, caseName, engine) {
+  await link("Operations").click();
+  await page.getByRole("button", {name: "Attach response", exact: true}).click();
+  const name = page.getByLabel("Case name");
+  const suggested = await name.inputValue();
+  assert.notEqual(suggested, caseName);
+  await page.getByLabel("Observed HTTP status").fill("200");
+  const body = page.getByLabel("Observed JSON body");
+  await body.fill("broken json");
+  await page.getByRole("checkbox", {name: /Save this response body/}).check();
+  await page.getByRole("button", {name: "Save case"}).click();
+  await visible(page.getByText(/Enter a valid JSON body/));
+  assert.equal(await body.getAttribute("aria-invalid"), "true");
+  await page.getByText("Response details", {exact: true}).click();
+  await page.getByLabel("Body state").selectOption("truncated");
+  await page.getByLabel("Observed Cache-Control").fill("private, no-store");
+  await page.getByLabel("Expected cache directive").fill("no-store");
+  await page.getByRole("button", {name: "Save case"}).click();
+  const row = page.locator(".case-row").filter({has: page.getByLabel("Select " + suggested, {exact: true})});
+  await row.getByRole("button", {name: "Edit case", exact: true}).click();
+  await page.getByText("Response details", {exact: true}).click();
+  assert.equal(await page.getByLabel("Body state").inputValue(), "truncated");
+  assert.equal(await page.getByLabel("Expected cache directive").inputValue(), "no-store");
+  await page.getByRole("button", {name: "Back to cases"}).click();
+  await link("Import / Export").click();
+  const pending = page.waitForEvent("download");
+  await page.getByRole("button", {name: "Export offline bundle", exact: true}).click();
+  const bundle = path.join(scratch, engine + "-offline.json");
+  await (await pending).saveAs(bundle);
+  const saved = JSON.parse(fs.readFileSync(bundle));
+  assert.equal(saved.cases.length, 2);
+  assert.equal(Object.values(saved.fixtures).find(fixture => fixture.case === suggested).body_state, "truncated");
+  await page.getByLabel("Offline bundle or existing suite plan").setInputFiles(bundle);
+  await page.getByRole("button", {name: "Import offline suite", exact: true}).click();
+  await visible(page.getByText(/2 offline cases imported/));
+}
+
 async function verifyMeasured(page, url) {
   const dependency = path.join(scratch, "dependency-url");
   const demo = processFor(python, [path.join(root, "examples/desktop_demo.py"), "--port", "0", "--dependency-file", dependency]);
@@ -267,7 +383,7 @@ async function verifyMeasured(page, url) {
   try {
     await page.goto(url);
     await connect(page, upstream + "/openapi.json");
-    await visible(page.getByRole("heading", {name: "Items", exact: true}));
+    await visible(page.getByRole("heading", {name: "Items", exact: true, level: 1}));
     const link = name => page.getByRole("navigation", {name: "Project"}).getByRole("link", {name, exact: true});
     await link("Resilience").click();
     await page.getByLabel("Existing scenario or template").setInputFiles(path.join(root, "examples/resilience-proxy.toml"));

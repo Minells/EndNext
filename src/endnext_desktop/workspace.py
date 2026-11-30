@@ -579,6 +579,8 @@ class Workspace:
             }
         }
         name = string(case, "name")
+        if data.get("create") is True and name in self._cases(project):
+            raise InputError("That case name already exists. Choose a different name.")
         fixtures = object_value(project["fixtures"])
         if raw_case.get("enabled") is False:
             case["enabled"] = False
@@ -591,7 +593,19 @@ class Workspace:
             raise InputError("Choose a fixture already saved in this project.")
         if "observation" in data:
             observed = object_value(data["observation"])
-            Fixture.from_document(observed, filename="editor.json")
+            parsed = Fixture.from_document(observed, filename="editor.json")
+            if data.get("create") is not None:
+                if data.get("consent") is not True:
+                    raise InputError(
+                        "Confirm saving the captured response in this project."
+                    )
+                if (
+                    f"{parsed.method.upper()} {parsed.path_template}"
+                    != case["operation"]
+                ):
+                    raise InputError(
+                        "Choose a response with the same method and path template as this operation."
+                    )
             observed = {
                 key: val
                 for key, val in observed.items()

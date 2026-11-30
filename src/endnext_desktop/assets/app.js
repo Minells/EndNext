@@ -4,11 +4,12 @@ const view = document.querySelector("#view");
 const message = document.querySelector("#message");
 const session = document.querySelector('meta[name="endnext-session"]').content;
 const state = {project: null, cases: {}, runs: [], tab: "Operations", operation: "", filter: "", run: "", selected: new Set(), review: null};
-const tabs = ["Operations", "Runs", "Resilience", "Project settings"];
+const tabs = ["Operations", "Runs", "Resilience", "Project settings", "Import / Export"];
 let fieldIndex = 0;
 let poll = 0;
 let pageEpoch = 0;
 const planRequests = new WeakMap();
+const fieldFeedback = new WeakMap();
 
 function node(tag, attrs = {}, ...children) {
   const element = document.createElement(tag);
@@ -63,9 +64,45 @@ async function work(control, pending, fn) {
 }
 
 function field(label, tag, attrs = {}, children = []) {
-  const id = `field-${++fieldIndex}`;
-  const control = node(tag, {id, ...attrs}, children);
-  return [node("div", {class: "field"}, node("label", {for: id}, label), control), control];
+  const id = attrs.id ?? `field-${++fieldIndex}`;
+  const control = node(tag, {id, "aria-invalid": "false", ...attrs}, children);
+  const error = node("p", {id: `${id}-error`, class: "field-error", hidden: true});
+  fieldFeedback.set(control, error);
+  control.addEventListener("input", () => setFieldError(control, ""));
+  control.addEventListener("invalid", () => setFieldError(control, control.validationMessage));
+  return [node("div", {class: "field"}, node("label", {for: id}, label), control, error), control];
+}
+
+function setFieldError(control, text) {
+  const error = fieldFeedback.get(control);
+  const descriptions = (control.getAttribute("aria-describedby") ?? "").split(" ").filter(id => id && id !== error.id);
+  if (text) descriptions.push(error.id);
+  if (descriptions.length) control.setAttribute("aria-describedby", descriptions.join(" "));
+  else control.removeAttribute("aria-describedby");
+  control.setAttribute("aria-invalid", String(Boolean(text)));
+  error.textContent = text;
+  error.hidden = !text;
+}
+
+function fieldHint(container, control, text) {
+  const description = node("p", {id: `${control.id}-hint`, class: "quiet"}, text);
+  container.append(description);
+  control.setAttribute("aria-describedby", description.id);
+}
+
+function fieldProblem(control, text) {
+  setFieldError(control, text);
+  control.focus();
+}
+
+async function inField(control, action) {
+  try {
+    return await action();
+  } catch (error) {
+    if (/^(EndNext could not|Failed to fetch|Load failed|NetworkError)/i.test(error.message)) throw error;
+    fieldProblem(control, error.message);
+    return null;
+  }
 }
 
 function form(action, ...body) {
@@ -119,22 +156,32 @@ function focusHeading(selector = "#view h1") {
 
 async function home() {
   const projects = await api("projects");
-  const [addressField, address] = field("Local service URL", "input", {type: "url", required: true, placeholder: "http://127.0.0.1:8000/docs", autocomplete: "off", spellcheck: "false"});
-  const connect = form({label: "Connect API", pending: "Finding and checking the OpenAPI contract…", async run() {
-    const project = await api("connect", {address: address.value});
-    go(project.id);
+  const [addressField, address] = field("Local service URL", "input", {type: "url", required: true, placeholder: "http://127.0.0.1:8000", autocomplete: "off", spellcheck: "false"});
+  fieldHint(addressField, address, "Enter the service root, Swagger docs URL, or OpenAPI schema URL.");
+  let schemaOnly = false;
+  const alternate = button("Use explicit schema URL", () => {
+    schemaOnly = !schemaOnly;
+    addressField.querySelector("label").textContent = schemaOnly ? "OpenAPI schema URL" : "Local service URL";
+    connect.querySelector("[type=submit]").textContent = schemaOnly ? "Connect schema" : "Connect API";
+    alternate.textContent = schemaOnly ? "Try service discovery" : "Use explicit schema URL";
+    setFieldError(address, "");
+    address.focus();
+  }, {hidden: true});
+  const connect = form({label: "Connect API", pending: "Checking the OpenAPI contract…", async run() {
+    const project = await inField(address, () => api("connect", {address: address.value, schema_only: schemaOnly}));
+    if (project) go(project.id);
+    else alternate.hidden = false;
   }}, addressField);
-  const [schemaField, schema] = field("OpenAPI schema URL", "input", {type: "url", required: true, autocomplete: "off", spellcheck: "false"});
   const [uploadField, upload] = fileField("OpenAPI file", ".json,.yaml,.yml");
-  const recovery = node("details", {}, node("summary", {}, "Use a schema URL or import a file"),
-    form({label: "Connect schema", pending: "Checking the OpenAPI contract…", async run() {
-      go((await api("connect", {address: schema.value, schema_only: true})).id);
-    }}, schemaField),
+  upload.required = true;
+  const offline = node("details", {class: "details"}, node("summary", {}, "Import OpenAPI file"),
     form({label: "Import OpenAPI", async run() {
       const file = upload.files[0];
-      go((await api("connect", {document: await read(file), extension: /\.ya?ml$/i.test(file.name) ? "yaml" : "json"})).id);
-    }}, uploadField)
-  );
+      const project = await inField(upload, async () => api("connect", {
+        document: await read(file), extension: /\.ya?ml$/i.test(file.name) ? "yaml" : "json"
+      }));
+      if (project) go(project.id);
+    }}, uploadField));
   const recent = projects.length ? node("section", {class: "projects", "aria-labelledby": "recent-title"},
     node("h2", {id: "recent-title"}, "Recent projects"),
     projects.map(item => node("article", {class: "project-row"},
@@ -147,7 +194,7 @@ async function home() {
     ))
   ) : null;
   view.replaceChildren(node("div", {class: "home"}, recent, node("section", {class: "connect", "aria-labelledby": "connect-title"},
-    node("h1", {id: "connect-title"}, "Connect an API"), connect, recovery
+    node("h1", {id: "connect-title"}, "Connect an API"), connect, alternate, offline
   )));
 }
 
@@ -221,7 +268,9 @@ function renderOperations() {
       showList();
       showDetail();
       if (saved) updateSelection();
-      [...detail.querySelectorAll("[data-action]")].find(control => control.dataset.action === returnAction)?.focus();
+      const controls = [...detail.querySelectorAll("[data-action]")];
+      (controls.find(control => control.dataset.action === (saved || returnAction)) ??
+        controls.find(control => control.dataset.action === returnAction))?.focus();
     });
   }
 
@@ -284,7 +333,7 @@ function renderOperations() {
             }});
             const readiness = prerequisite(entry, item);
             const action = readiness.credential && entry.auth_profile ?
-              button(readiness.action, () => go(state.project.id, "Project settings")) :
+              button(readiness.action, () => openProfiles(entry.auth_profile)) :
               editButton(readiness.action, entry);
             return node("article", {class: "case-row"}, select, hint(readiness.text),
               node("div", {class: "case-actions"}, action,
@@ -417,72 +466,213 @@ async function preparePlan(kind, display, control, names = [...state.selected], 
   });
 }
 
+function suggestedCaseName(operation, source) {
+  const prefix = source === "http" ? "live" : "response";
+  const slug = operation.key.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/-$/, "");
+  const base = `${prefix}-${slug}`.slice(0, 120);
+  let name = base;
+  for (let suffix = 2; Object.hasOwn(state.cases, name); suffix++) name = `${base}-${suffix}`;
+  return name;
+}
+
+function openProfiles(profile = "") {
+  state.openCredential = profile;
+  go(state.project.id, "Project settings");
+}
+
 function caseEditor(operation, entry, detail, done) {
   const editing = Boolean(entry.name);
-  const [nameField, name] = field("Case name", "input", {required: true, value: entry.name, readOnly: editing || null, pattern: "[a-zA-Z0-9][a-zA-Z0-9_.\\-]{0,127}"});
-  if (editing) name.readOnly = true;
-  const source = entry.source;
-  const parameterFields = operation.parameters.map(parameter => {
-    const previous = entry[`${parameter.location}_parameters`]?.[parameter.name];
-    const [container, input] = field(`${parameter.name} (${parameter.location}${parameter.required ? ", required" : ""})`, "input",
-      {value: previous ?? parameter.example ?? "", autocomplete: "off"});
-    if (previous == null && parameter.example != null) container.append(hint("Contract example. Confirm it works with your service."));
-    return {container, input, parameter};
+  const live = entry.source === "http";
+  const title = editing ? (live ? "Edit live case" : "Edit response case") : live ? "Add live case" : "Attach response";
+  const back = button("Back to cases", () => done());
+  const show = content => replace(detail, node("h2", {}, pathLabel(operation.operation)), heading(title, "h3"), content, back);
+  if (!entry.fixture) {
+    edit(null);
+    return;
+  }
+  show(hint("Loading the saved response…"));
+  work(null, "Loading fixture…", async () => {
+    const fixture = await projectApi("fixture", {case: entry.name});
+    if (back.isConnected) edit(fixture);
   });
-  const [statusField, status] = field(source === "http" ? "Expected HTTP status" : "Override expected HTTP status", "input", {type: "number", min: 100, max: 599, value: entry.expected_status});
-  const [profileField, profile] = field("Access profile", "select", {}, [
-    option("", "Anonymous", entry.auth_profile), ...state.project.profiles.map(value => option(value, value, entry.auth_profile))
-  ]);
-  const [accessField, access] = field("Expected access", "select", {}, [option("allow", "Allow", entry.expected_access), option("deny", "Deny", entry.expected_access)]);
-  const [importField, upload] = fileField("Import response fixture", ".json");
-  const [bodyField, body] = field("Observed JSON body", "textarea", {rows: 5});
-  const [observedField, observed] = field("Observed HTTP status", "input", {type: "number", min: 100, max: 599});
-  const [mediaField, media] = field("Observed media type", "input", {value: "application/json"});
-  const [stateField, bodyState] = field("Body state", "select", {}, ["complete", "absent", "invalid", "truncated"].map(value => option(value,value,"complete")));
-  const [anonymousField, anonymous] = checkbox("Request was anonymous");
-  const [expectedAccessField, expectedAccess] = field("Expected access", "select", {}, [option("", "Unspecified", ""), option("allow","Allow",""), option("deny","Deny","")]);
-  const [cacheField, cache] = field("Observed Cache-Control", "input");
-  const [cacheExpectedField, cacheExpected] = field("Expected cache directive", "input");
-  const setProfile = () => { accessField.hidden = !profile.value; statusField.hidden = Boolean(profile.value); };
-  profile.addEventListener("change", setProfile);
-  if (source === "http") setProfile();
-  const editor = form({label: "Save case", async run() {
-    const caseData = {name: name.value, operation: operation.key, source};
-    if (status.value && (source !== "http" || !profile.value)) caseData.expected_status = Number(status.value);
-    const parameters = {path: {}, query: {}};
-    for (const {parameter, input} of parameterFields) if (input.value !== "") parameters[parameter.location][parameter.name] = input.value;
-    let observation;
-    if (source === "http") {
-      caseData.path_parameters = parameters.path;
-      caseData.query_parameters = parameters.query;
-      if (profile.value) Object.assign(caseData, {auth_profile: profile.value, expected_access: access.value});
-    } else if (upload.files[0]) {
-      observation = JSON.parse(await read(upload.files[0]));
-    } else if (observed.value) {
-      observation = {case: caseData.name, method: operation.operation.method, path_template: operation.operation.path_template, path_parameters: parameters.path,
-        status: Number(observed.value), media_type: media.value || null, body_state: bodyState.value, identity: anonymous.checked ? "anonymous" : "authenticated"};
-      if (bodyState.value === "complete") observation.body = JSON.parse(body.value || "null");
-      if (expectedAccess.value) observation.expected_access = expectedAccess.value === "allow";
-      if (cache.value) observation.headers = {"Cache-Control": cache.value};
-      if (cacheExpected.value) Object.assign(observation, {sensitive: true, expected_cache_directive: cacheExpected.value});
-    } else if (entry.fixture) caseData.fixture = entry.fixture;
-    state.cases = await projectApi("case", {case: caseData, ...(observation ? {observation} : {})});
-    state.selected.add(caseData.name);
-    done(true);
-  }}, nameField, statusField,
-    source === "http" ? [
-      hint("Approve this case’s concrete target and expected status before running it."),
-      parameterFields.map(item => item.container), profileField, accessField
-    ] : [
-      importField,
-      node("details", {}, node("summary", {}, "Enter a response"), observedField, mediaField, stateField, bodyField,
-        ...parameterFields.filter(item => item.parameter.location === "path").map(item => item.container),
-        anonymousField, expectedAccessField, cacheField, cacheExpectedField),
-      hint("Saved fixtures include the body and may contain sensitive data. Attach only data you want in this project.")
+
+  function edit(fixture) {
+    const [nameField, name] = field("Case name", "input", {required: true, readonly: editing, maxlength: 128,
+      pattern: "[a-zA-Z0-9][a-zA-Z0-9_.\\-]{0,127}", value: entry.name ?? suggestedCaseName(operation, entry.source)});
+    fieldHint(nameField, name, editing ? "The case name identifies matching checks across runs." : "Use letters, digits, dots, underscores or hyphens.");
+    const parameterFields = operation.parameters.filter(parameter => live || parameter.location === "path").map(parameter => {
+      const previous = live ? entry[`${parameter.location}_parameters`]?.[parameter.name] : fixture?.path_parameters?.[parameter.name];
+      const [container, input] = field(`${parameter.name} (${parameter.location}${parameter.required ? ", required" : ""})`, "input",
+        {value: previous ?? parameter.example ?? "", autocomplete: "off"});
+      if (previous == null && parameter.example != null) fieldHint(container, input, "Contract example. Confirm it matches your service.");
+      return {container, input, parameter, missing: parameter.required && (previous == null || previous === "")};
+    });
+    const statuses = Object.keys(operation.response_media_types).filter(status => /^2[0-9]{2}$/.test(status));
+    const proposed = live && statuses.length === 1 ? statuses[0] : "";
+    const [statusField, status] = field(live ? "Expected HTTP status" : "Override expected HTTP status", "input",
+      {type: "number", min: 100, max: 599, value: entry.expected_status ?? proposed});
+    if (live && proposed) fieldHint(statusField, status, `HTTP ${proposed} is the success status declared in the contract.`);
+    if (live && statuses.length > 1) fieldHint(statusField, status, `Choose the expected success status. The contract declares ${statuses.join(", ")}.`);
+
+    const [profileField, profile] = field("Access profile", "select", {}, [
+      option("", "Anonymous", entry.auth_profile), ...state.project.profiles.map(value => option(value, value, entry.auth_profile))
     ]);
-  detail.replaceChildren(node("h2", {}, pathLabel(operation.operation)), heading(editing ? "Edit case" : "Add case", "h3"), editor,
-    button("Back to cases", () => done()));
-  name.focus();
+    const [accessField, access] = field("Expected access", "select", {}, [option("allow", "Allow", entry.expected_access), option("deny", "Deny", entry.expected_access)]);
+    const setProfile = () => {
+      accessField.hidden = !profile.value;
+      statusField.hidden = Boolean(profile.value);
+      status.required = !profile.value && statuses.length > 1;
+    };
+    profile.addEventListener("change", setProfile);
+    if (live) setProfile();
+
+    const response = live ? null : responseFields(fixture, parameterFields);
+    const advanced = live ? node("details", {class: "details", open: Boolean(entry.auth_profile) || !securityFor(operation).anonymous},
+      node("summary", {}, "Access expectations"), profileField, accessField,
+      button("Manage profiles", () => openProfiles(profile.value))) :
+      node("details", {class: "details"}, node("summary", {}, "Case expectation"), statusField);
+    const editor = form({label: "Save case", async run() {
+      if (!editing && Object.hasOwn(state.cases, name.value)) {
+        fieldProblem(name, "That case name already exists. Choose a different name.");
+        return;
+      }
+      const caseData = {name: name.value, operation: operation.key, source: entry.source, ...(entry.enabled === false ? {enabled: false} : {})};
+      if (status.value && (!live || !profile.value)) caseData.expected_status = Number(status.value);
+      if (live) {
+        Object.assign(caseData, editorParameters(parameterFields));
+        if (profile.value) Object.assign(caseData, {auth_profile: profile.value, expected_access: access.value});
+      } else if (entry.fixture) caseData.fixture = entry.fixture;
+
+      const capture = response ? await response.observation(caseData.name, operation.operation) : {};
+      if (capture == null) return;
+      const saved = await projectApi("case", {case: caseData, create: !editing, ...capture}).catch(error => {
+        if (/case name|case identifier/i.test(error.message)) fieldProblem(name, error.message);
+        else if (capture.observation && /^(The fixture |Choose a response|Fixture |Set fixture )/i.test(error.message)) {
+          response.reportProblem(error.message);
+        } else throw error;
+        return null;
+      });
+      if (!saved || !detail.contains(editor)) return;
+      state.cases = saved;
+      state.selected.add(caseData.name);
+      done(caseData.name);
+    }}, live ? [parameterFields.map(item => item.container), statusField, advanced] : response.content, nameField, live ? null : advanced);
+    show(editor);
+    const firstMissing = parameterFields.find(item => item.missing)?.input;
+    if (!live) response.focus();
+    else if (firstMissing) firstMissing.focus();
+    else (statusField.hidden ? profile : status).focus();
+  }
+}
+
+function editorParameters(fields) {
+  const parameters = {path_parameters: {}, query_parameters: {}};
+  for (const {parameter, input} of fields) {
+    if (input.value !== "") parameters[`${parameter.location}_parameters`][parameter.name] = input.value;
+  }
+  return parameters;
+}
+
+function responseFields(fixture, parameters) {
+  const [sourceField, source] = field("Response source", "select", {}, [
+    option("manual", "Enter response", "manual"), option("file", "Import JSON file", "manual")
+  ]);
+  const [importField, upload] = fileField("Captured response file", ".json");
+  const [observedField, observed] = field("Observed HTTP status", "input", {type: "number", min: 100, max: 599, value: fixture?.status});
+  const [mediaField, media] = field("Observed media type", "input", {value: fixture ? fixture.media_type ?? "" : "application/json"});
+  const [bodyField, body] = field("Observed JSON body", "textarea", {rows: 5},
+    fixture && Object.hasOwn(fixture, "body") ? JSON.stringify(fixture.body, null, 2) : "");
+  const [stateField, bodyState] = field("Body state", "select", {}, ["complete", "absent", "invalid", "truncated"].map(value =>
+    option(value, value, fixture?.body_state ?? "complete")));
+  const [identityField, identity] = field("Request identity", "select", {}, [
+    option("", "Unspecified", fixture?.identity ?? ""), option("anonymous", "Anonymous", fixture?.identity),
+    option("authenticated", "Authenticated", fixture?.identity)
+  ]);
+  const [accessField, access] = field("Expected access", "select", {}, [
+    option("", "Unspecified", ""), option("allow", "Allow", ""), option("deny", "Deny", "")
+  ]);
+  if (typeof fixture?.expected_access === "boolean") access.value = fixture.expected_access ? "allow" : "deny";
+  const cacheHeader = Object.entries(fixture?.headers ?? {}).find(([name]) => name.toLowerCase() === "cache-control")?.[1];
+  const [cacheField, cache] = field("Observed Cache-Control", "input", {value: cacheHeader});
+  const [expectedField, expected] = field("Expected cache directive", "input", {value: fixture?.expected_cache_directive});
+  const advanced = node("details", {class: "details"}, node("summary", {}, "Response details"),
+    stateField, identityField, accessField, cacheField, expectedField);
+  const manual = node("div", {}, observedField, mediaField, bodyField, parameters.map(item => item.container), advanced);
+  const [permission, consent] = checkbox("Save this response body and its provenance in the project");
+  const errorText = node("p", {id: `${consent.id}-error`, class: "field-error", hidden: true});
+  const permissionGroup = node("div", {}, permission, errorText);
+  fieldFeedback.set(consent, errorText);
+  consent.addEventListener("change", () => setFieldError(consent, ""));
+  const draft = () => [observed, media, body, bodyState, identity, access, cache, expected, ...parameters.map(item => item.input)].map(control => control.value);
+  const original = JSON.stringify(draft());
+  function update() {
+    importField.hidden = source.value !== "file";
+    manual.hidden = !importField.hidden;
+    upload.required = !importField.hidden;
+    observed.required = !manual.hidden;
+    bodyField.hidden = bodyState.value !== "complete";
+    permissionGroup.hidden = Boolean(fixture && importField.hidden && JSON.stringify(draft()) === original);
+  }
+  manual.addEventListener("input", update);
+  source.addEventListener("change", update);
+  update();
+
+  return {
+    content: [sourceField, importField, manual, permissionGroup],
+    focus: () => observed.focus(),
+    reportProblem(text) {
+      let control = body;
+      if (source.value === "file") control = upload;
+      else if (/media type|media_type/i.test(text)) control = media;
+      else if (/status/i.test(text)) control = observed;
+      else if (/path parameter/i.test(text)) control = parameters.find(item => !item.input.value)?.input ?? parameters[0]?.input ?? observed;
+      else if (/expected_access|identity/i.test(text)) {
+        advanced.open = true;
+        control = identity;
+      } else if (/cache/i.test(text)) {
+        advanced.open = true;
+        control = expected;
+      } else if (bodyField.hidden) {
+        advanced.open = true;
+        control = bodyState;
+      }
+      fieldProblem(control, text);
+    },
+    async observation(name, operation) {
+      if (permissionGroup.hidden) return {};
+      if (!consent.checked) {
+        fieldProblem(consent, "Confirm that this response can be saved in the project.");
+        return null;
+      }
+      if (source.value === "file") {
+        const observation = await inField(upload, async () => {
+          const value = JSON.parse(await read(upload.files[0]));
+          if (!value || value.method?.toUpperCase() !== operation.method || value.path_template !== operation.path_template) {
+            throw new Error("Choose a response for this operation. The method and path template must match.");
+          }
+          return value;
+        });
+        return observation ? {observation, consent: true} : null;
+      }
+      const observation = {...fixture, case: name, method: operation.method, path_template: operation.path_template,
+        path_parameters: editorParameters(parameters).path_parameters, status: Number(observed.value), media_type: media.value || null,
+        body_state: bodyState.value};
+      delete observation.body;
+      if (bodyState.value === "complete") {
+        try { observation.body = JSON.parse(body.value || "null"); }
+        catch {
+          fieldProblem(body, "Enter a valid JSON body, or choose a partial body state in Response details.");
+          return null;
+        }
+      }
+      for (const key of ["identity", "expected_access", "headers", "expected_cache_directive"]) delete observation[key];
+      if (identity.value) observation.identity = identity.value;
+      if (access.value) observation.expected_access = access.value === "allow";
+      if (cache.value) observation.headers = {"Cache-Control": cache.value};
+      if (expected.value) Object.assign(observation, {sensitive: true, expected_cache_directive: expected.value});
+      return {observation, consent: true};
+    }
+  };
 }
 
 function assertionRow(assertion, origin) {
@@ -704,9 +894,10 @@ function runsView() {
 function settingsView() {
   const [prefixField, prefix] = field("Authorized path prefix", "input", {value: state.project.prefix, required: true});
   const [budgetField, budget] = field("Request budget", "input", {type: "number", min: 0, max: 20, value: state.project.budget, required: true});
-  const [profileField, profile] = field("Profile name", "input", {required: true, autocomplete: "off"});
-  const [credentialField, credential] = field("Bearer credential for this session", "input", {type: "password", autocomplete: "off", maxlength: 4096});
-  const [policyField, policy] = fileField("Exception policy", ".toml");
+  const [profileField, profile] = field("Profile name", "input", {id: "profile-name", required: true,
+    value: state.openCredential ?? "", pattern: "[a-zA-Z0-9][a-zA-Z0-9_.\\-]{0,63}", maxlength: 64, autocomplete: "off"});
+  const [credentialField, credential] = field("Bearer credential for this session", "input", {id: "session-credential",
+    type: "password", autocomplete: "off", maxlength: 4096});
   const [contractField, contract] = fileField("Updated OpenAPI file", ".json,.yaml,.yml");
   const refresh = async () => {
     const data = state.project.schema_url ? {} : {
@@ -716,8 +907,17 @@ function settingsView() {
     await loadPage();
     message.textContent = "Contract refreshed.";
   };
+  const profiles = state.project.profiles.map(name => {
+    const connected = state.sessionProfiles.includes(name);
+    return node("li", {class: "profile-row"}, code(name), node("span", {}, connected ? "Credential set for this session" : "No session credential"),
+      connected ? button("Clear credential", event => work(event.currentTarget, "Clearing credential…", async () => {
+        await projectApi("settings", {profile: name, credential: ""});
+        await loadPage();
+        message.textContent = "Session credential cleared.";
+        document.querySelector("#profile-name")?.focus();
+      }), {"aria-label": `Clear credential for ${name}`}) : null);
+  });
   return node("div", {class: "settings-grid"},
-    offlineTools(),
     node("section", {class: "panel"}, heading("Contract"), state.project.schema_url ? code(state.project.schema_url) : hint("Offline contract"),
       state.project.schema_url ? button("Refresh contract", event => work(event.currentTarget, "Refreshing contract…", refresh)) :
         form({label: "Replace contract", run: refresh}, contractField),
@@ -727,30 +927,34 @@ function settingsView() {
       })) : null),
     state.project.origin ? node("section", {class: "panel"}, heading("Execution scope"),
       form({label: "Save scope", async run() {
-        await projectApi("settings", {prefix: prefix.value, budget: Number(budget.value)});
-        await loadPage();
-        message.textContent = "Execution scope saved.";
+        const saved = await inField(prefix, () => projectApi("settings", {prefix: prefix.value, budget: Number(budget.value)}));
+        if (saved) {
+          await loadPage();
+          message.textContent = "Execution scope saved.";
+        }
       }}, prefixField, budgetField)) : null,
     state.project.origin ? node("section", {class: "panel"}, heading("Access profiles"),
-      hint(state.project.profiles.length ? state.project.profiles.join(", ") : "No access profiles configured."),
-      hint("Credentials stay in this session. Save an empty credential to clear the profile’s current credential."),
+      profiles.length ? node("ul", {class: "plain-list"}, profiles) : hint("No access profiles configured."),
+      hint("Bearer credentials are available until you clear them or quit EndNext."),
       form({label: "Save profile", async run() {
-        const secret = credential.value;
+        const saved = await projectApi("settings", {profile: profile.value, credential: credential.value}).catch(error => {
+          if (/profile/i.test(error.message)) fieldProblem(profile, error.message);
+          else if (/credential/i.test(error.message)) fieldProblem(credential, error.message);
+          else throw error;
+          return null;
+        });
+        if (!saved) return;
         credential.value = "";
-        await projectApi("settings", {profile: profile.value, credential: secret});
         await loadPage();
         message.textContent = "Profile saved.";
-      }}, profileField, credentialField)) : null,
-    node("section", {class: "panel"}, heading("Finding exceptions"), hint("Record an exception from an individual baseline finding, or import an existing policy."),
-      form({label: "Import exceptions", async run() {
-        await projectApi("settings", {exceptions: await read(policy.files[0])});
-        message.textContent = "Exception policy saved.";
-      }}, policyField)));
+        document.querySelector("#profile-name")?.focus();
+      }}, profileField, credentialField)) : null);
 }
 
 function render() {
   const content = state.tab === "Operations" ? renderOperations() :
-    state.tab === "Runs" ? runsView() : state.tab === "Project settings" ? settingsView() : resilienceView();
+    state.tab === "Runs" ? runsView() : state.tab === "Project settings" ? settingsView() :
+    state.tab === "Import / Export" ? offlineTools() : resilienceView();
   view.replaceChildren(projectHeader(), content);
 }
 
@@ -801,7 +1005,11 @@ async function loadPage(focus = false) {
   state.run = run ?? "";
   render();
   if (focus) {
-    if (state.restoreOperation) {
+    if (state.tab === "Project settings" && state.openCredential !== undefined) {
+      const target = state.openCredential ? "#session-credential" : "#profile-name";
+      state.openCredential = undefined;
+      document.querySelector(target)?.focus();
+    } else if (state.restoreOperation) {
       state.restoreOperation = false;
       const row = [...view.querySelectorAll("[data-key]")].find(item => item.dataset.key === state.operation);
       if (row) row.focus();
@@ -826,34 +1034,53 @@ async function loadPage(focus = false) {
 }
 
 function offlineTools() {
-  const [captureField, capture] = fileField("Captured response", ".json");
-  const [permission, consent] = checkbox("Save this response body and its provenance in the project", {required: true});
   const [planField, plan] = fileField("Offline bundle or existing suite plan", ".json,.toml");
+  plan.required = true;
   const [fixturesField, fixtures] = field("Matching fixture files", "input", {type: "file", accept: ".json", multiple: true});
-  return node("section", {class: "panel"}, heading("Offline cases and captures"),
-    form({label: "Attach captured response", async run() {
-      await projectApi("capture", {document: await read(capture.files[0]), consent: consent.checked});
-      await loadPage();
-      message.textContent = "Captured response attached to its operation.";
-    }}, captureField, permission),
-    form({label: "Import offline suite", async run() {
-      const source = plan.files[0];
-      if (!source) throw new Error("Choose a suite plan or bundle.");
-      const files = {};
-      if (fixtures.files.length > 16) throw new Error("Choose at most 16 fixture files.");
-      for (const file of fixtures.files) {
-        if (Object.hasOwn(files, file.name)) throw new Error("Choose fixtures with distinct file names.");
-        Object.defineProperty(files, file.name, {value: JSON.parse(await read(file)), enumerable: true});
-      }
-      const result = await projectApi("offline-import", source.name.endsWith(".toml")
-        ? {document: await read(source), format: "toml", files}
-        : {bundle: JSON.parse(await read(source, 20 * 1048576)), format: "json"});
-      await loadPage();
-      message.textContent = `${result.imported} offline cases imported. Missing fixtures stay visible.`;
-    }}, planField, fixturesField),
-    button("Export offline bundle", event => work(event.currentTarget, "Preparing offline bundle…", async () => {
-      download(await projectApi("offline-export"));
-    })));
+  const [policyField, policy] = fileField("Exception policy", ".toml");
+  policy.required = true;
+  return node("div", {class: "settings-grid"},
+    node("section", {class: "panel"}, heading("Offline suite"),
+      form({label: "Import offline suite", async run() {
+        const source = plan.files[0];
+        const files = {};
+        const loaded = await inField(fixtures, async () => {
+          if (fixtures.files.length > 16) throw new Error("Choose at most 16 fixture files.");
+          for (const file of fixtures.files) {
+            if (Object.hasOwn(files, file.name)) throw new Error("Choose fixtures with distinct file names.");
+            Object.defineProperty(files, file.name, {value: JSON.parse(await read(file)), enumerable: true});
+          }
+          return true;
+        });
+        if (!loaded) return;
+        const result = await inField(plan, async () => projectApi("offline-import", source.name.endsWith(".toml")
+          ? {document: await read(source), format: "toml", files}
+          : {bundle: JSON.parse(await read(source, 20 * 1048576)), format: "json"}));
+        if (!result) return;
+        await loadPage();
+        message.textContent = `${result.imported} offline cases imported. Missing fixtures stay visible.`;
+      }}, planField, fixturesField),
+      button("Export offline bundle", event => work(event.currentTarget, "Preparing offline bundle…", async () => {
+        download(await projectApi("offline-export"));
+      }))),
+    node("section", {class: "panel"}, heading("Finding exception policy"),
+      hint("Record individual exceptions from the finding in Runs."),
+      form({label: "Import exceptions", async run() {
+        const saved = await inField(policy, async () => {
+          const exceptions = await read(policy.files[0]);
+          await projectApi("settings", {exceptions});
+          return exceptions;
+        });
+        if (saved != null) {
+          state.project.exceptions = saved;
+          render();
+          message.textContent = "Exception policy saved.";
+          focusHeading();
+        }
+      }}, policyField),
+      state.project.exceptions ? button("Export exception policy", () => download({
+        text: state.project.exceptions, name: "endnext-exceptions.toml", type: "application/toml"
+      })) : null));
 }
 
 function resilienceView() {

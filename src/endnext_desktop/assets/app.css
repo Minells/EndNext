@@ -119,3 +119,10 @@ pre { white-space: pre-wrap; }
   .tabs { gap: .125rem .375rem; margin-block: .75rem; }
   .tabs a { padding: .5rem .625rem; }
 }
+
+.field-error { margin: .25rem 0 0; color: var(--en-color-error); }
+[aria-invalid="true"] { border-color: var(--en-color-error); }
+.profile-row { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; padding-block: .5rem; }
+.profile-row + .profile-row { border-block-start: 1px solid var(--en-color-border); }
+.connect > button { margin-block-start: .75rem; }
+.connect :is(form, details) + details { margin-block-start: 1rem; }
