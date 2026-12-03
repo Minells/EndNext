@@ -698,6 +698,7 @@ class Workspace:
                     "expected_cache_directive",
                     "sensitive",
                     "headers",
+                    "acquired_at",
                 }
             }
             observed["case"] = name
@@ -754,7 +755,12 @@ class Workspace:
             return example(self.work, string(data, "scenario", "regression"))
         if path == "/api/read-report":
             return review(
-                self.work, string(data, "document").encode(), None, "", "reader", None
+                self.work,
+                string(data, "document").encode(),
+                None,
+                "",
+                "html" if data.get("format") == "html" else "reader",
+                None,
             )
         if path == "/api/projects":
             projects = []

@@ -173,7 +173,11 @@ Al primo avvio, **Try an offline example** apre un esempio isolato dai progetti 
 
 Collegando un servizio, Operations indica quali casi selezionati sono pronti. Quando alcuni attendono dati, **Review ready cases** apre l’anteprima del solo gruppo pronto e indica quanti casi restano fuori. **Review live run** mantiene la selezione completa. In entrambi i percorsi l’invio live richiede l’approvazione del piano.
 
-La sintesi di Runs indica il problema osservato, la provenienza e la copertura. Una verifica parziale conserva sia le difformità sia i dati mancanti. **Copy summary** copia il testo visibile e offre la selezione manuale se gli appunti sono indisponibili. Lo storico cerca dalla più recente delle esecuzioni precedenti del progetto con la stessa selezione e lo stesso ambiente. Se i controlli eseguiti hanno identità incompatibili o il motore non trova controlli confrontabili, prosegue con l'esecuzione precedente. La scelta resta esplicita. I progetti recenti mostrano il risultato dell’ultima esecuzione. Il report HTML autonomo apre con la stessa sintesi delle evidenze salvate.
+La sintesi di Runs indica il problema osservato, la provenienza e la copertura. Una verifica parziale conserva sia le difformità sia i dati mancanti. **Copy summary** include campo o operazione, atteso, osservato e perimetro disponibili. Il testo distingue l'acquisizione della risposta dall'importazione del report e indica se la data di acquisizione manca. La selezione manuale è disponibile quando gli appunti non rispondono. Il testo usa metadati controllati e omette il corpo della risposta e i dettagli liberi del report.
+
+Il collegamento `endnext://result/…` riapre una prova salvata nello stesso archivio da EndNext.app, anche se la porta locale è cambiata. Da un'installazione Python usare `endnext-desktop --open-result 'endnext://result/…'`. Per un collega usare **Standalone HTML**, leggibile offline. I report aperti dalla home sono temporanei e offrono **Download standalone HTML**. Se il progetto o la prova non sono più disponibili, EndNext indica come tornare ai progetti o aprire una copia esportata.
+
+Lo storico cerca dalla più recente delle esecuzioni precedenti del progetto con la stessa selezione e lo stesso ambiente. Se i controlli eseguiti hanno identità incompatibili o il motore non trova controlli confrontabili, prosegue con l'esecuzione precedente. La scelta resta esplicita. I progetti recenti mostrano il risultato dell’ultima esecuzione. Il report HTML autonomo apre con la stessa sintesi delle evidenze salvate.
 
 ### Prova con persone
 

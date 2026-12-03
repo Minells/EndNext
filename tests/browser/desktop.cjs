@@ -2,8 +2,9 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const {spawn} = require("node:child_process");
+const {execFileSync, spawn} = require("node:child_process");
 const fs = require("node:fs");
+const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const {once} = require("node:events");
@@ -119,7 +120,8 @@ async function verifyGuidedHome(page) {
   await page.getByRole("button", {name: "Read result"}).click();
   await visible(page.getByText("Unsupported EndNext report schema version."));
   await upload({schema_version: "1", case: "saved", operation: {method: "GET", path_template: "/item"},
-    source: "imported_fixture", rule: "response.body.schema", verdict: "FAIL", reason: "Wrong type",
+    source: "imported_fixture", rule: "response.body.schema", verdict: "FAIL", reason: "Wrong type Bearer PRIVATE_CREDENTIAL",
+    observation: {status: 200, acquired_at: "2026-03-10T09:30:00Z"},
     observed_type: "string", expectation: "integer", field: "/quantity", raw_body: "PRIVATE_BODY"});
   await page.getByRole("button", {name: "Read result"}).click();
   await visible(summary.getByRole("heading", {name: /^Failed check.*quantity/}));
@@ -127,7 +129,9 @@ async function verifyGuidedHome(page) {
   await summary.getByRole("button", {name: "Copy summary"}).click();
   const manual = summary.getByLabel("Summary to copy");
   assert.match(await manual.inputValue(), /saved response/);
-  assert.doesNotMatch(await manual.inputValue(), /PRIVATE_BODY/);
+  assert.match(await manual.inputValue(), /Response acquired: 2026-03-10T09:30:00\+00:00/);
+  assert.match(await manual.inputValue(), /Temporary result/);
+  assert.doesNotMatch(await manual.inputValue(), /PRIVATE_BODY|PRIVATE_CREDENTIAL|endnext:\/\//);
   await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {configurable: true,
     value: {writeText: async text => { window.copiedSummary = text; }}}));
   await summary.getByRole("button", {name: "Copy summary"}).click();
@@ -251,6 +255,33 @@ async function flow(engine, service) {
     await exported.goto("file://" + output);
     await visible(exported.getByText("/quantity", {exact: true}).first());
     await offline.close();
+
+    const copied = page.getByRole("region", {name: "Verification summary"});
+    await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {configurable: true, value: undefined}));
+    await copied.getByRole("button", {name: "Copy summary"}).click();
+    const summary = await copied.getByLabel("Summary to copy").inputValue();
+    assert.match(summary, /Response acquired:/);
+    assert.match(summary, /Field: \/quantity/);
+    assert.match(summary, /Expected: integer/);
+    assert.match(summary, /Observed: HTTP 200, JSON string/);
+    const localLink = summary.match(/endnext:\/\/result\/[a-f0-9]+\/[a-f0-9]+/)[0];
+    const port = Number(new URL(desktop.url).port);
+    await stop(desktop.proc);
+    const reserved = net.createServer();
+    await new Promise((resolve, reject) => reserved.once("error", reject).listen(port, "127.0.0.1", resolve));
+    try {
+      desktop = await start(data);
+      assert.notEqual(new URL(desktop.url).port, String(port));
+      const linkTarget = execFileSync(python, ["-I", "-c",
+        "import sys; from endnext_desktop import server; server._open = print; sys.exit(server.main(sys.argv[1:]))",
+        "--open-result", localLink], {env: {...process.env, ENDNEXT_DATA_DIR: data, ENDNEXT_NO_BROWSER: "0"}}).toString().trim();
+      assert.equal(linkTarget, desktop.url + "/" + regressionRoute);
+      await page.goto(linkTarget);
+      await visible(page.getByRole("heading", {name: "Case evidence"}));
+      await visible(page.getByText("/quantity", {exact: true}).first());
+    } finally {
+      await new Promise(resolve => reserved.close(resolve));
+    }
 
     await page.getByRole("button", {name: "Review single-case rerun"}).first().click();
     await page.getByRole("checkbox", {name: /I authorize/}).check();

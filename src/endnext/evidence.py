@@ -73,7 +73,11 @@ def report(
     status: int,
     media_type: str | None,
     assertions: tuple[Assertion, ...],
+    acquired_at: str | None = None,
 ) -> dict[str, object]:
+    observation: dict[str, object] = {"status": status, "media_type": media_type}
+    if acquired_at is not None:
+        observation["acquired_at"] = acquired_at
     return {
         "schema_version": "2",
         "engine_version": engine_version,
@@ -82,7 +86,7 @@ def report(
         "case": case,
         "operation": asdict(operation),
         "source": {"kind": "imported_fixture", "fixture": fixture},
-        "observation": {"status": status, "media_type": media_type},
+        "observation": observation,
         **asdict(assertion),
         "assertions": [asdict(item) for item in assertions],
         "counts": counts(assertions),

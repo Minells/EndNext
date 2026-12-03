@@ -1,6 +1,5 @@
 """Evidence review through EndNext's existing versioned readers and renderers."""
 
-import json
 import tempfile
 from collections.abc import Iterator
 from dataclasses import asdict
@@ -14,6 +13,8 @@ from endnext.dashboard_html import render_dashboard
 from endnext.exceptions import load_exceptions
 from endnext.inputs import MAX_BYTES, InputError, decode_json
 from endnext.reporting import SavedReport, render
+
+from .sharing import summary
 
 
 def saved_report(blob: bytes) -> SavedReport:
@@ -114,17 +115,21 @@ def review(
         if format not in {"", "reader"}:
             raise InputError("Choose a supported export format.")
         model = load_dashboard(current, before, waived)
-        answer = asdict(summarize(model))
+        answer = summarize(model)
+        raw = decode_json(report, "report")
+        share = summary(model, answer, raw)
         if format == "reader":
             return {
-                "answer": answer,
+                "answer": asdict(answer),
+                "share": share,
                 "cases": [asdict(case) for case in model.current.cases],
             }
         diff = model.comparison.diff if model.comparison is not None else None
         return {
             "model": asdict(model),
-            "answer": answer,
-            "raw": json.loads(report),
+            "answer": asdict(answer),
+            "share": share,
+            "raw": raw,
             "observed": observation is not None,
             "comparison_status": {
                 "blocking": diff.blocking_regressions,

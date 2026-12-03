@@ -187,9 +187,13 @@ async function home(epoch) {
   const reports = node("details", {class: "details"}, node("summary", {}, "Open a saved result"),
     form({label: "Read result", pending: "Reading the report…", async run() {
       const file = reportFile.files[0];
-      const result = await inField(reportFile, async () => api("read-report", {document: await read(file)}));
+      let document;
+      const result = await inField(reportFile, async () => {
+        document = await read(file);
+        return api("read-report", {document});
+      });
       if (result && reportFile.isConnected) {
-        state.openReport = {result, title: file.name};
+        state.openReport = {result, title: file.name, document};
         location.hash = "report";
       }
     }}, fileFieldNode));
@@ -225,8 +229,16 @@ async function home(epoch) {
   )));
 }
 
-function answerPanel(answer, {scope = answer.scope, metadata = "", actions = []} = {}) {
-  const text = [answer.title, answer.context, scope, answer.limits, metadata, answer.next_step].filter(Boolean).join("\n");
+function answerPanel(answer, {share, scope = answer.scope, metadata = "", actions = [], run = null} = {}) {
+  const saved = run && !["running", "cancelling"].includes(run.state);
+  const proof = saved ? `endnext://result/${state.project.id}/${run.id}` : "";
+  const acquired = share.acquired_at ? `Response acquired: ${share.acquired_at}` : "Response acquisition date unavailable.";
+  const stored = run ? `${run.kind === "import" ? "Report imported" : "Run started"}: ${run.started}` : "";
+  const text = [
+    ...share.lines, acquired, stored, run ? `Run scope: ${run.scope}` : "",
+    proof ? `Local evidence: ${proof}\nFor another recipient, export Standalone HTML.` :
+      "Temporary result. Use the original report or a standalone HTML export to reopen it."
+  ].filter(Boolean).join("\n");
   const status = node("span", {role: "status"});
   const manual = node("div");
   const copy = button("Copy summary", async () => {
@@ -250,13 +262,17 @@ function answerPanel(answer, {scope = answer.scope, metadata = "", actions = []}
     node("div", {class: "case-actions"}, actions, copy, status), manual);
 }
 
-function readOnlyResult(result, title, scenario) {
+function readOnlyResult(result, title, scenario, document) {
   const scenarios = [["regression", "New problem"], ["existing", "Known problem"], ["incomplete", "Partial response"]];
   view.replaceChildren(node("div", {class: "reader"},
     node("a", {href: "#"}, "Back to projects"), heading(title, "h1"),
     scenario ? node("nav", {"aria-label": "Example outcomes", class: "tabs"}, scenarios.map(([key, label]) =>
       node("a", {href: "#example/" + key, "aria-current": key === scenario ? "page" : null}, label))) : null,
-    answerPanel(result.answer, {metadata: scenario ? "Offline example · compared with a sample reference" : "Opened from a saved report"}),
+    answerPanel(result.answer, {share: result.share,
+      metadata: scenario ? "Offline example · compared with a sample reference" : "Temporary result. Keep the report or save a standalone copy.",
+      actions: document ? [button("Download standalone HTML", event => work(event.currentTarget, "Preparing offline report…", async () => {
+        download(await api("read-report", {document, format: "html"}));
+      }))] : []}),
     heading("Case evidence"), result.cases.map(item =>
       node("details", {class: "evidence-case"}, node("summary", {}, pathLabel(item.operation), " · ", item.name),
         item.assertions.map(assertion => assertionRow(assertion, item.source))))));
@@ -923,7 +939,7 @@ async function loadReview(run, target) {
     const scopeText = run.kind === "scan" && raw.schema_version !== "1" ?
       `Checks ran on ${checkedOperations} of ${projectOperations} current project operations.` : result.answer.scope;
     const rerun = result.answer.case && run.kind !== "import" ? runCase(result.answer.case, {class: "primary"}) : null;
-    replace(target, answerPanel(result.answer, {scope: scopeText, metadata, actions: [rerun]}),
+    replace(target, answerPanel(result.answer, {share: result.share, scope: scopeText, metadata, actions: [rerun], run}),
       node("div", {id: "single-plan", tabindex: "-1"}), findings, operationCoverage, execution,
       node("section", {}, heading("Case evidence", "h3"), filterField, items),
       node("details", {class: "details"}, node("summary", {}, "Run details"),
@@ -1117,13 +1133,16 @@ async function loadPage(focus = false) {
   const [id, tab, run] = location.hash.slice(1).split("/");
   if (id === "example" || id === "report") {
     state.project = null;
-    if (id === "report" && !state.openReport) { location.replace("#"); return; }
+    if (id === "report" && !state.openReport) {
+      showUnavailableResult("This temporary result has closed. Open its original report again or use the standalone HTML export.");
+      return;
+    }
     if (id === "example") {
       const scenario = tab || "regression";
       const result = await api("example", {scenario});
       if (epoch !== pageEpoch) return;
       readOnlyResult(result, "Offline example", scenario);
-    } else readOnlyResult(state.openReport.result, state.openReport.title);
+    } else readOnlyResult(state.openReport.result, state.openReport.title, null, state.openReport.document);
     if (focus) focusHeading();
     return;
   }
@@ -1133,7 +1152,14 @@ async function loadPage(focus = false) {
     if (focus && epoch === pageEpoch) focusHeading();
     return;
   }
-  const data = await api("project", {project: id, run});
+  let data;
+  try {
+    data = await api("project", {project: id, run});
+  } catch (error) {
+    if (!run || epoch !== pageEpoch) throw error;
+    showUnavailableResult(error.message);
+    return;
+  }
   if (epoch !== pageEpoch) return;
   if (state.project?.id !== id) {
     state.operation = data.project.operations[0]?.key ?? "";
@@ -1179,6 +1205,13 @@ async function loadPage(focus = false) {
       }
     }
   }
+}
+
+function showUnavailableResult(message) {
+  state.project = null;
+  replace(view, node("div", {class: "reader"}, heading("Result unavailable", "h1"), hint(message),
+    node("a", {href: "#"}, "Back to projects")));
+  focusHeading();
 }
 
 function offlineTools() {

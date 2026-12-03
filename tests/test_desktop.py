@@ -635,3 +635,32 @@ def test_readonly_examples_and_report_do_not_create_projects_or_expose_raw_input
     assert opened["answer"]["title"] == "The recorded checks passed"
     assert "private-value" not in json.dumps(opened)
     assert desk.dispatch("/api/projects", {}) == []
+
+
+@pytest.mark.parametrize(
+    "verdict", ["PASS", "FAIL", "WARN", "SKIPPED", "INCONCLUSIVE", "ERROR"]
+)
+def test_share_summary_uses_typed_facts_for_each_outcome(desk, verdict):
+    raw = {
+        "schema_version": "1",
+        "case": "synthetic",
+        "operation": {"method": "GET", "path_template": "/items/{id}"},
+        "source": "imported_fixture",
+        "verdict": verdict,
+        "rule": "response.body.schema",
+        "expectation": "integer",
+        "reason": "Bearer supplied-secret reflected-private-body",
+        "field": "/quantity",
+        "observed_type": "string",
+        "observation": {"status": 200, "acquired_at": "2026-03-10T09:30:00Z"},
+    }
+    opened = desk.dispatch("/api/read-report", {"document": json.dumps(raw)})
+    lines = opened["share"]["lines"]
+    assert "Operation: GET /items/{id}" in lines
+    assert "Field: /quantity" in lines
+    assert "Expected: integer" in lines
+    assert any(line.startswith("Observed: HTTP 200, JSON string") for line in lines)
+    assert "Source: saved response" in lines
+    assert opened["share"]["acquired_at"] == "2026-03-10T09:30:00+00:00"
+    assert "supplied-secret" not in "\n".join(lines)
+    assert "reflected-private-body" not in "\n".join(lines)

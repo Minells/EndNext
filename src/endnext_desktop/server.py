@@ -1,9 +1,11 @@
 """Serve the desktop UI and its session-scoped API on IPv4 loopback."""
 
+import argparse
 import fcntl
 import hmac
 import json
 import os
+import re
 import secrets
 import signal
 import subprocess
@@ -189,7 +191,18 @@ def _open(url: str) -> None:
     subprocess.run(["/usr/bin/open", url], check=True)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="endnext-desktop")
+    parser.add_argument("--open-result", help="Open a local EndNext result link.")
+    options = parser.parse_args(argv)
+    route = ""
+    if options.open_result is not None:
+        parts = re.fullmatch(
+            r"endnext://result/([0-9a-f]{32})/([0-9a-f]{32})", options.open_result
+        )
+        if parts is None:
+            parser.error("Enter a valid local EndNext result link.")
+        route = f"#{parts[1]}/1/{parts[2]}"
     root = Path(
         os.environ.get(
             "ENDNEXT_DATA_DIR", str(Path.home() / "Library/Application Support/EndNext")
@@ -201,14 +214,13 @@ def main() -> int:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             lock.seek(0)
-            import re
             import time
 
             for _ in range(20):
                 port = lock.read().strip()
                 if re.fullmatch(r"[1-9][0-9]{0,4}", port) and int(port) <= 65535:
                     if os.environ.get("ENDNEXT_NO_BROWSER") != "1":
-                        _open(f"http://127.0.0.1:{port}/")
+                        _open(f"http://127.0.0.1:{port}/{route}")
                     return 0
                 time.sleep(0.1)
                 lock.seek(0)
@@ -222,7 +234,7 @@ def main() -> int:
                 lock.write(str(server.server_port))
                 lock.flush()
                 if os.environ.get("ENDNEXT_NO_BROWSER") != "1":
-                    _open(server.origin + "/")
+                    _open(server.origin + "/" + route)
                 signal.signal(
                     signal.SIGTERM,
                     lambda *_: threading.Thread(

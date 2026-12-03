@@ -20,6 +20,13 @@ export CLANG_MODULE_CACHE_PATH="$PWD/build/desktop/swift-cache"
     -target "$(uname -m)-apple-macosx12.0" \
     desktop/Launcher.swift -o "$bundle/Contents/MacOS/EndNextLauncher"
 /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable EndNextLauncher" "$bundle/Contents/Info.plist"
+/usr/libexec/PlistBuddy \
+    -c 'Add :CFBundleURLTypes array' \
+    -c 'Add :CFBundleURLTypes:0 dict' \
+    -c 'Add :CFBundleURLTypes:0:CFBundleURLName string com.endnext.result' \
+    -c 'Add :CFBundleURLTypes:0:CFBundleURLSchemes array' \
+    -c 'Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string endnext' \
+    "$bundle/Contents/Info.plist"
 version=$("$python_path" -c 'from importlib.metadata import version; print(version("endnext"))')
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$bundle/Contents/Info.plist"
 /usr/bin/codesign --force --sign - --deep "$bundle"

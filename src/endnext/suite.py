@@ -32,13 +32,20 @@ class SuiteCase:
     assertions: tuple[Assertion, ...]
     status: int | None = None
     media_type: str | None = None
+    acquired_at: str | None = None
 
     def to_report(self) -> dict[str, object]:
+        observation: dict[str, object] = {
+            "status": self.status,
+            "media_type": self.media_type,
+        }
+        if self.acquired_at is not None:
+            observation["acquired_at"] = self.acquired_at
         return {
             "case": self.case,
             "operation": asdict(self.operation),
             "source": self.source,
-            "observation": {"status": self.status, "media_type": self.media_type},
+            "observation": observation,
             "assertions": [asdict(assertion) for assertion in self.assertions],
         }
 
@@ -96,7 +103,13 @@ def _verify_case(
                 ),
             )
     return SuiteCase(
-        case.name, operation, source, assertions, fixture.status, fixture.media_type
+        case.name,
+        operation,
+        source,
+        assertions,
+        fixture.status,
+        fixture.media_type,
+        fixture.acquired_at,
     )
 
 

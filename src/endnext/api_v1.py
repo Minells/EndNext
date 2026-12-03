@@ -52,6 +52,7 @@ class CheckResult:
     status: int
     media_type: str | None
     contract_digest: str
+    acquired_at: str | None = None
 
     @property
     def assertion(self) -> Assertion:
@@ -76,6 +77,7 @@ class CheckResult:
             status=self.status,
             media_type=self.media_type,
             assertions=self.assertions,
+            acquired_at=self.acquired_at,
         )
 
 
@@ -102,6 +104,7 @@ class FixtureChecker:
             loaded.status,
             loaded.media_type,
             self._contract.digest,
+            loaded.acquired_at,
         )
 
 
