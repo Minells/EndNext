@@ -156,6 +156,9 @@ stringa nel campo `/quantity`. Riaprire l'app e ripetere la verifica.
 
 Da un ambiente di sviluppo che contiene EndNext, installare il build tool `pyinstaller==6.22.3` e usare `desktop/build-macos.sh` con Xcode Command Line Tools. `ENDNEXT_BUILD_PYTHON` permette di scegliere un interprete con EndNext installato. Il bundle viene firmato ad hoc e il comando verifica la firma.
 
+Per installazione, primo avvio, firma Developer ID, notarizzazione e launcher
+Windows consultare la [guida ai pacchetti desktop](DESKTOP_PACKAGING.md).
+
 ```sh
 .venv/bin/python -m ruff check src tests desktop examples/desktop_demo.py
 .venv/bin/python -m ruff format --check src tests desktop examples/desktop_demo.py

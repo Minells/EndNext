@@ -3,6 +3,8 @@
 import json
 import os
 import socket
+import subprocess
+import sys
 import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -161,6 +163,28 @@ def finish(call, run):
         return current if current["state"] not in {"running", "cancelling"} else None
 
     return until(ready)
+
+
+def test_launcher_reuses_instance_and_can_quit(tmp_path):
+    args = [sys.executable, "-I", "-m", "endnext_desktop"]
+    env = os.environ | {"ENDNEXT_DATA_DIR": str(tmp_path), "ENDNEXT_NO_BROWSER": "1"}
+    marker = tmp_path / "instance.lock"
+    with subprocess.Popen(args, env=env, cwd=tmp_path) as desktop:
+        try:
+            port = until(lambda: marker.is_file() and marker.read_text())
+            assert subprocess.run(args, env=env, check=False, timeout=5).returncode == 0
+            assert marker.read_text() == port
+            assert (
+                subprocess.run(
+                    [*args, "--quit"], env=env, check=False, timeout=5
+                ).returncode
+                == 0
+            )
+            assert desktop.wait(timeout=5) == 0
+            assert marker.read_text() == ""
+        finally:
+            if desktop.poll() is None:
+                desktop.terminate()
 
 
 def test_loopback_session_host_origin_and_closed_asset_paths(desk):

@@ -78,6 +78,7 @@ def _child(
         stdout=output,
         stderr=errors,
         env=_environment(secrets),
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
 
