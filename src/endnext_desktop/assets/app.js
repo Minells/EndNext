@@ -1214,6 +1214,51 @@ function showUnavailableResult(message) {
   focusHeading();
 }
 
+function harImport() {
+  const [fileFieldNode, file] = fileField("HTTP archive (HAR)", ".har,.json");
+  file.required = true;
+  const preview = node("div");
+  file.addEventListener("change", () => preview.replaceChildren());
+  return node("section", {class: "panel"}, heading("Import HTTP archive"),
+    hint("Match captured responses to this project. EndNext reads the file without sending requests."),
+    form({label: "Preview HAR", pending: "Reading the archive…", async run() {
+      preview.replaceChildren();
+      const selectedFile = file.files[0];
+      let document;
+      const result = await inField(file, async () => {
+        document = await read(selectedFile);
+        return projectApi("har-preview", {document});
+      });
+      if (!result || file.files[0] !== selectedFile || !preview.isConnected) return;
+      const choices = {};
+      const title = node("h3", {tabindex: -1}, "Archive preview");
+      const rows = result.exchanges.map(item => {
+        let operation = hint("No matching operation in this project.");
+        if (item.operations.length === 1) operation = code(item.operations[0]);
+        if (item.operations.length > 1) {
+          const [choose, control] = field(`Operation for exchange ${item.number}`, "select", {}, [
+            option("", "Skip ambiguous exchange", ""), ...item.operations.map(key => option(key, key))
+          ]);
+          control.addEventListener("change", () => { choices[item.number] = control.value; });
+          operation = choose;
+        }
+        return node("li", {}, node("p", {}, `Exchange ${item.number} · ${item.method}`), operation,
+          hint(item.status == null ? "No saved response. You can attach one later." : `HTTP ${item.status} · ${
+            item.withheld ? "Sensitive body withheld" : item.body_state === "complete" ? "JSON response available" : caption(item.body_state) + " body"}`));
+      });
+      replace(preview, title, node("ol", {class: "import-preview"}, rows),
+        result.exchanges.some(item => item.operations.length) ?
+          form({label: "Save archive cases", async run() {
+            const saved = await projectApi("har-import", {document, ticket: result.ticket, consent: true, choices});
+            if (!preview.isConnected) return;
+            await loadPage();
+            message.textContent = `${saved.imported} archive cases saved.`;
+            focusHeading();
+          }}) : null);
+      title.focus();
+    }}, fileFieldNode), preview);
+}
+
 function offlineTools() {
   const [planField, plan] = fileField("Offline bundle or existing suite plan", ".json,.toml");
   plan.required = true;
@@ -1261,7 +1306,8 @@ function offlineTools() {
       }}, policyField),
       state.project.exceptions ? button("Export exception policy", () => download({
         text: state.project.exceptions, name: "endnext-exceptions.toml", type: "application/toml"
-      })) : null));
+      })) : null),
+    harImport());
 }
 
 const resilienceContexts = new Map();

@@ -158,5 +158,7 @@ pre { white-space: pre-wrap; }
 .ready-guide strong { font-size: 1.125rem; }
 .recent-change { margin-block-start: .625rem; }
 .recent-change p { margin-block: .25rem; overflow-wrap: anywhere; }
+.import-preview { padding-inline-start: 1.5rem; overflow-wrap: anywhere; }
+.import-preview li + li { margin-block-start: .75rem; }
 .ready-guide button { margin-block: .375rem; }
 .ready-guide > button { display: block; }

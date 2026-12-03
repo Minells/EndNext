@@ -457,6 +457,119 @@ def test_recent_retains_failure_until_the_same_check_passes(desk, demo):
         reopened.close()
 
 
+def test_har_preview_resolves_ambiguity_and_keeps_private_data_out(desk):
+    contract = json.loads((EXAMPLES / "items.openapi.json").read_text())
+    response = contract["paths"]["/items/{id}"]["get"]["responses"]
+    for template, name in [
+        ("/records/{id}/details", "id"),
+        ("/records/archive/{kind}", "kind"),
+    ]:
+        contract["paths"][template] = {
+            "get": {
+                "responses": response,
+                "parameters": [
+                    {
+                        "name": name,
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string"},
+                    }
+                ],
+            }
+        }
+    project = desk.dispatch("/api/connect", {"document": json.dumps(contract)})
+    call = project_actions(desk, project["id"])
+    archive = json.loads((EXAMPLES / "items.har").read_text())
+    entries = archive["log"]["entries"]
+    entries[0]["request"].update(
+        url="https://alice:private-credential@example.test/items/private-item?access_token=secret-query"
+    )
+    entries[0]["response"]["headers"] = [
+        {"name": "Set-Cookie", "value": "private-cookie"}
+    ]
+    entries.append(
+        {
+            "request": {
+                "method": "GET",
+                "url": "https://example.test/records/archive/details",
+            },
+            "response": {
+                "status": 200,
+                "content": {
+                    "mimeType": "application/json",
+                    "text": '{"quantity":7,"password":"private-body"}',
+                },
+            },
+        }
+    )
+    document = json.dumps(archive)
+    with pytest.raises(InputError, match="HAR file"):
+        call("har-preview", document="{")
+    preview = call("har-preview", document=document)
+    assert [item["status"] for item in preview["exchanges"]] == [200, None, 200]
+    assert preview["exchanges"][2]["withheld"]
+    assert preview["exchanges"][2]["operations"] == [
+        "GET /records/archive/{kind}",
+        "GET /records/{id}/details",
+    ]
+    assert call("project")["cases"] == {}
+    with pytest.raises(InputError, match="confirm"):
+        call("har-import", document=document, ticket=preview["ticket"])
+    with pytest.raises(InputError, match="proposed operations"):
+        call(
+            "har-import",
+            document=document,
+            ticket=preview["ticket"],
+            consent=True,
+            choices={"3": "GET /missing"},
+        )
+    assert call("project")["cases"] == {}
+    choice = {"3": "GET /records/{id}/details"}
+    saved = call(
+        "har-import",
+        document=document,
+        ticket=preview["ticket"],
+        consent=True,
+        choices=choice,
+    )
+    assert saved == {"imported": 3}
+    assert call(
+        "har-import",
+        document=document,
+        ticket=preview["ticket"],
+        consent=True,
+        choices=choice,
+    ) == {"imported": 0}
+    cases = sorted(call("project")["cases"])
+    run = call("run", kind="suite", cases=cases)
+    assert finish(call, run)["exit_code"] == 2
+    result = call("review", run=run["id"])
+    assert result["raw"]["counts"]["PASS"] == 5
+    assert result["raw"]["counts"]["INCONCLUSIVE"] == 2
+    assert (
+        result["raw"]["cases"][0]["observation"]["acquired_at"]
+        == "2026-03-10T09:30:00.025000+00:00"
+    )
+    bundle = call("offline-export")["text"]
+    assert not any(
+        secret in bundle
+        for secret in [
+            "private-credential",
+            "private-item",
+            "secret-query",
+            "private-cookie",
+            "private-body",
+        ]
+    )
+    reopened = Workspace(desk.root)
+    try:
+        reopened_call = project_actions(reopened, project["id"])
+        assert sorted(reopened_call("project")["cases"]) == cases
+        assert reopened_call("review", run=run["id"])["raw"] == result["raw"]
+    finally:
+        reopened.close()
+
+
 def test_resilience_editor_seed_measurement_assessment_correlation(desk, demo):
     origin, observations = demo
     project = desk.dispatch("/api/connect", {"address": origin + "/openapi.json"})

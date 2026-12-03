@@ -113,6 +113,17 @@ stringa nel campo `/quantity`. Riaprire l'app e ripetere la verifica.
   una suite TOML e le relative fixture. Si possono esportare il bundle
   offline e una policy salvata. Per registrare un'eccezione su un singolo
   finding usare **Record an exception** in **Runs**.
+- In **Import / Export**, scegliere **Import HTTP archive**, aprire un HAR
+  e usare **Preview HAR**. L'anteprima elenca le risposte trovate, gli scambi
+  senza risposta e le operazioni candidate. Scegliere un'operazione per
+  ogni scambio ambiguo da salvare o saltarlo. **Save archive cases** salva i
+  casi nel progetto. Tornare in **Operations** e scegliere **Review offline suite**.
+  Il file `examples/items.har` si abbina a `examples/items.openapi.json`.
+  Il lettore elabora file fino a 1 MiB e 256 scambi. Usa metodo, percorso e
+  metadati della risposta. Credenziali, header, query e valori dei parametri
+  concreti restano fuori dai casi salvati. Se un corpo JSON contiene campi o
+  valori riconosciuti come sensibili, il corpo viene omesso e la verifica
+  rimane incompleta.
 - In **Resilience** scegliere **Simulate a scenario** o **Measure a real
   client**. Si può riutilizzare uno scenario, crearne uno o visualizzare
   l'anteprima di un file da **Import scenario**. I template con alternative

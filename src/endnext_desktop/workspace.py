@@ -25,6 +25,7 @@ from . import recent
 from .actions import comparable_reference, review, saved_report
 from .example import example
 from .resilience import Resilience
+from .traffic import fixture_for, read_har
 
 _ID = re.compile(r"[0-9a-f]{32}")
 _PROFILE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}")
@@ -845,6 +846,10 @@ class Workspace:
             )
         if path == "/api/offline-import":
             return self._offline_import(project, contract, data)
+        if path in {"/api/har-preview", "/api/har-import"}:
+            return self._har_import(
+                project, contract, data, preview=path.endswith("preview")
+            )
         if path == "/api/offline-export":
             return {
                 "text": json.dumps(
@@ -946,6 +951,50 @@ class Workspace:
                 )
             return {"id": run}
         raise InputError("Choose an available application action.")
+
+    def _har_import(
+        self, project: JsonObject, contract: bytes, data: JsonObject, *, preview: bool
+    ) -> JsonObject:
+        digest, exchanges = read_har(string(data, "document").encode(), project)
+        ticket = hashlib.sha256(
+            f"{project['id']}:{project['digest']}:{digest}".encode()
+        ).hexdigest()
+        if preview:
+            return {
+                "ticket": ticket,
+                "exchanges": [
+                    item.preview(number) for number, item in enumerate(exchanges, 1)
+                ],
+            }
+        if data.get("consent") is not True or data.get("ticket") != ticket:
+            raise InputError(
+                "Preview this file and confirm saving the recognized exchanges."
+            )
+        choices = object_value(data.get("choices", {}))
+        names = self._cases(project)
+        imported = 0
+        for number, item in enumerate(exchanges, 1):
+            automatic = item.operations[0] if len(item.operations) == 1 else ""
+            selected = string(choices, str(number), automatic)
+            if not selected:
+                continue
+            if selected not in item.operations:
+                raise InputError(
+                    "Choose one of the proposed operations for each ambiguous exchange."
+                )
+            name = f"har-{digest[:12]}-{number}"
+            if name in names:
+                continue
+            entry: JsonObject = {
+                "case": {"name": name, "operation": selected, "source": "fixture"}
+            }
+            if (fixture := fixture_for(item, selected, name)) is not None:
+                entry["observation"] = fixture
+            self._save_case(project, entry)
+            imported += 1
+        if imported:
+            self._save(project, contract)
+        return {"imported": imported}
 
     def _offline_import(
         self, project: JsonObject, contract: bytes, data: JsonObject
