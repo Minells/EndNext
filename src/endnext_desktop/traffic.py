@@ -2,8 +2,8 @@
 
 import base64
 import binascii
-import hashlib
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from urllib.parse import urlsplit
@@ -54,9 +54,9 @@ class Exchange:
         }
 
 
-def _object(raw: Json, label: str) -> JsonObject:
+def _object(raw: Json, label: str, format_name: str = "HAR") -> JsonObject:
     if not isinstance(raw, dict):
-        raise InputError(f"Choose a HAR file with a valid {label}.")
+        raise InputError(f"Choose a {format_name} file with a valid {label}.")
     return raw
 
 
@@ -199,12 +199,25 @@ def _har_time(row: JsonObject) -> str | None:
         return None
 
 
-def read_har(document: bytes, project: JsonObject) -> tuple[str, list[Exchange]]:
+def _load(document: bytes, label: str) -> JsonObject:
     if len(document) > MAX_BYTES:
-        raise InputError("Choose a HAR file within 1 MiB.")
-    raw = decode_json(document, "HAR file")
-    for _ in walk(raw, "HAR file"):
+        raise InputError(f"Choose a {label} within 1 MiB.")
+    raw = decode_json(document, label)
+    for _ in walk(raw, label):
         pass
+    return raw
+
+
+def _method(value: Json) -> str:
+    return (
+        value.upper()
+        if isinstance(value, str) and value.lower() in METHODS
+        else "Unknown method"
+    )
+
+
+def read_har(document: bytes, project: JsonObject) -> list[Exchange]:
+    raw = _load(document, "HAR file")
     entries = _object(raw.get("log"), "log").get("entries")
     if not isinstance(entries, list) or not 1 <= len(entries) <= MAX_CASES:
         raise InputError("Choose a HAR file with between 1 and 256 exchanges.")
@@ -215,16 +228,102 @@ def read_har(document: bytes, project: JsonObject) -> tuple[str, list[Exchange]]
         request = _object(row.get("request"), f"request at exchange {number}")
         response = _object(row.get("response", {}), f"response at exchange {number}")
         content = _object(response.get("content", {}), f"content at exchange {number}")
-        raw_method = request.get("method")
-        method = (
-            raw_method.upper()
-            if isinstance(raw_method, str) and raw_method.lower() in METHODS
-            else "Unknown method"
-        )
+        method = _method(request.get("method"))
         candidates = _candidates(method, _path(request.get("url")), patterns)
         observation, withheld = _observation(method, response, content, _har_time(row))
         exchanges.append(Exchange(method, candidates, observation, withheld))
-    return hashlib.sha256(document).hexdigest(), exchanges
+    return exchanges
+
+
+def _postman_exchanges(items: list[Json]) -> Iterator[tuple[Json, JsonObject]]:
+    for raw in items:
+        item = _object(raw, "collection item", "Postman")
+        if "item" in item:
+            nested = item["item"]
+            if not isinstance(nested, list):
+                raise InputError("Choose a Postman collection with a valid folder.")
+            yield from _postman_exchanges(nested)
+            continue
+        request = item.get("request")
+        if not isinstance(request, (str, dict)):
+            raise InputError("Choose a Postman collection with a valid saved request.")
+        responses = item.get("response", [])
+        if not isinstance(responses, list):
+            raise InputError(
+                "Choose a Postman collection with a valid saved response list."
+            )
+        if not responses:
+            yield request, {}
+        for raw_response in responses:
+            response = _object(raw_response, "saved response", "Postman")
+            yield response.get("originalRequest", request), response
+
+
+def _postman_path(url: Json) -> str:
+    if isinstance(url, dict):
+        path = url.get("path")
+        if isinstance(path, list) and all(isinstance(part, str) for part in path):
+            value = "/" + "/".join(str(part) for part in path)
+            return value if len(value) <= 8192 else ""
+        url = url.get("raw")
+    if not isinstance(url, str):
+        return ""
+    relative = re.sub(r"^\{\{[a-zA-Z0-9._-]+\}\}(?=/)", "", url)
+    return _path(
+        "https://example.invalid" + relative if relative.startswith("/") else relative
+    )
+
+
+def _postman_media(response: JsonObject) -> str | None:
+    headers = response.get("header")
+    if not isinstance(headers, list):
+        return None
+    for header in headers:
+        if isinstance(header, dict) and header.get("disabled") is not True:
+            name, value = header.get("key"), header.get("value")
+            if (
+                isinstance(name, str)
+                and name.lower() == "content-type"
+                and isinstance(value, str)
+            ):
+                return value
+    return None
+
+
+def read_postman(document: bytes, project: JsonObject) -> list[Exchange]:
+    raw = _load(document, "Postman collection")
+    info = _object(raw.get("info"), "collection info", "Postman")
+    schema = info.get("schema")
+    if not isinstance(schema, str) or not re.fullmatch(
+        r"https://schema\.(?:getpostman|postman)\.com/(?:json/collection/v2\.[01]\.0|collection/json/v2\.[01]\.0/draft-(?:04|07))/collection\.json",
+        schema,
+    ):
+        raise InputError("Choose a Postman collection exported as v2.0 or v2.1 JSON.")
+    items = raw.get("item")
+    if not isinstance(items, list):
+        raise InputError("Choose a Postman collection with a request list.")
+    patterns = _operations(project)
+    exchanges = []
+    for number, (request, response) in enumerate(_postman_exchanges(items), 1):
+        if number > MAX_CASES:
+            raise InputError(
+                "Choose a Postman collection with at most 256 requests and examples."
+            )
+        url: Json = request
+        method = "GET"
+        if isinstance(request, dict):
+            method, url = _method(request.get("method", "GET")), request.get("url")
+        candidates = _candidates(method, _postman_path(url), patterns)
+        observation, withheld = _observation(
+            method,
+            {"status": response.get("code")},
+            {"mimeType": _postman_media(response), "text": response.get("body")},
+            None,
+        )
+        exchanges.append(Exchange(method, candidates, observation, withheld))
+    if not exchanges:
+        raise InputError("Choose a Postman collection with at least one request.")
+    return exchanges
 
 
 def fixture_for(item: Exchange, operation: str, name: str) -> JsonObject | None:

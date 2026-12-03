@@ -570,6 +570,57 @@ def test_har_preview_resolves_ambiguity_and_keeps_private_data_out(desk):
         reopened.close()
 
 
+def test_postman_import_uses_saved_examples_and_leaves_request_only_cases_incomplete(
+    desk,
+):
+    project = desk.dispatch(
+        "/api/connect", {"document": (EXAMPLES / "items.openapi.json").read_text()}
+    )
+    call = project_actions(desk, project["id"])
+    example = json.loads((EXAMPLES / "items.postman_collection.json").read_text())
+    item = example["item"][0]["item"][0]
+    item["event"] = [
+        {"listen": "prerequest", "script": {"exec": ["throw Error('script-marker')"]}}
+    ]
+    item["request"]["auth"] = {
+        "type": "bearer",
+        "bearer": [{"key": "token", "value": "private-credential"}],
+    }
+    item["response"][0]["originalRequest"] = {
+        "method": "GET",
+        "url": "https://example.test/items/from-example",
+    }
+    item["request"]["method"] = "POST"
+    document = json.dumps(example)
+    with pytest.raises(InputError, match="collection"):
+        call("postman-preview", document='{"item": []}')
+    preview = call("postman-preview", document=document)
+    assert [row["status"] for row in preview["exchanges"]] == [200, None]
+    assert all(row["operations"] == ["GET /items/{id}"] for row in preview["exchanges"])
+    assert not call("project")["cases"]
+    assert call(
+        "postman-import", document=document, ticket=preview["ticket"], consent=True
+    ) == {"imported": 2}
+    cases = sorted(call("project")["cases"])
+    run = call("run", kind="suite", cases=cases)
+    assert finish(call, run)["exit_code"] == 2
+    counts = call("review", run=run["id"])["raw"]["counts"]
+    assert (counts["PASS"], counts["INCONCLUSIVE"]) == (3, 1)
+    exported = call("offline-export")["text"]
+    assert not any(
+        private in exported
+        for private in ["script-marker", "private-credential", "from-example"]
+    )
+    reopened = Workspace(desk.root)
+    try:
+        assert (
+            sorted(project_actions(reopened, project["id"])("project")["cases"])
+            == cases
+        )
+    finally:
+        reopened.close()
+
+
 def test_resilience_editor_seed_measurement_assessment_correlation(desk, demo):
     origin, observations = demo
     project = desk.dispatch("/api/connect", {"address": origin + "/openapi.json"})

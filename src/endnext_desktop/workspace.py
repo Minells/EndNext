@@ -25,7 +25,7 @@ from . import recent
 from .actions import comparable_reference, review, saved_report
 from .example import example
 from .resilience import Resilience
-from .traffic import fixture_for, read_har
+from .traffic import fixture_for, read_har, read_postman
 
 _ID = re.compile(r"[0-9a-f]{32}")
 _PROFILE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}")
@@ -846,9 +846,15 @@ class Workspace:
             )
         if path == "/api/offline-import":
             return self._offline_import(project, contract, data)
-        if path in {"/api/har-preview", "/api/har-import"}:
-            return self._har_import(
-                project, contract, data, preview=path.endswith("preview")
+        if path in {
+            "/api/har-preview",
+            "/api/har-import",
+            "/api/postman-preview",
+            "/api/postman-import",
+        }:
+            kind, _, action = path.removeprefix("/api/").partition("-")
+            return self._traffic_import(
+                project, contract, data, kind=kind, preview=action == "preview"
             )
         if path == "/api/offline-export":
             return {
@@ -952,12 +958,21 @@ class Workspace:
             return {"id": run}
         raise InputError("Choose an available application action.")
 
-    def _har_import(
-        self, project: JsonObject, contract: bytes, data: JsonObject, *, preview: bool
+    def _traffic_import(
+        self,
+        project: JsonObject,
+        contract: bytes,
+        data: JsonObject,
+        *,
+        kind: str,
+        preview: bool,
     ) -> JsonObject:
-        digest, exchanges = read_har(string(data, "document").encode(), project)
+        document = string(data, "document").encode()
+        reader = read_har if kind == "har" else read_postman
+        exchanges = reader(document, project)
+        digest = hashlib.sha256(document).hexdigest()
         ticket = hashlib.sha256(
-            f"{project['id']}:{project['digest']}:{digest}".encode()
+            f"{project['id']}:{project['digest']}:{kind}:{digest}".encode()
         ).hexdigest()
         if preview:
             return {
@@ -982,7 +997,7 @@ class Workspace:
                 raise InputError(
                     "Choose one of the proposed operations for each ambiguous exchange."
                 )
-            name = f"har-{digest[:12]}-{number}"
+            name = f"{kind}-{digest[:12]}-{number}"
             if name in names:
                 continue
             entry: JsonObject = {

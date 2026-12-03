@@ -544,6 +544,8 @@ function renderOperations() {
 }
 
 function caseLabel(name, operation) {
+  const imported = /^(har|postman)-[0-9a-f]{12}-(\d+)$/.exec(name);
+  if (imported) return `${imported[1] === "har" ? "HAR exchange" : "Postman request or example"} ${imported[2]} · ${operation}`;
   return /^live-[0-9a-f]{16}$/.test(name) ? `Check ${operation}` : name;
 }
 
@@ -1214,24 +1216,28 @@ function showUnavailableResult(message) {
   focusHeading();
 }
 
-function harImport() {
-  const [fileFieldNode, file] = fileField("HTTP archive (HAR)", ".har,.json");
+function trafficImport(kind) {
+  const isHar = kind === "har";
+  const label = isHar ? "HTTP archive (HAR)" : "Postman collection";
+  const itemName = isHar ? "archive" : "collection";
+  const [fileFieldNode, file] = fileField(label, isHar ? ".har,.json" : ".json");
   file.required = true;
   const preview = node("div");
   file.addEventListener("change", () => preview.replaceChildren());
-  return node("section", {class: "panel"}, heading("Import HTTP archive"),
-    hint("Match captured responses to this project. EndNext reads the file without sending requests."),
-    form({label: "Preview HAR", pending: "Reading the archive…", async run() {
+  return node("section", {class: "panel"}, heading(isHar ? "Import HTTP archive" : "Import Postman collection"),
+    hint(isHar ? "Match captured responses to this project. EndNext reads the file without sending requests." :
+      "Match saved requests and examples to this project. Scripts and requests never run during import."),
+    form({label: isHar ? "Preview HAR" : "Preview collection", pending: `Reading the ${itemName}…`, async run() {
       preview.replaceChildren();
       const selectedFile = file.files[0];
       let document;
       const result = await inField(file, async () => {
         document = await read(selectedFile);
-        return projectApi("har-preview", {document});
+        return projectApi(`${kind}-preview`, {document});
       });
       if (!result || file.files[0] !== selectedFile || !preview.isConnected) return;
       const choices = {};
-      const title = node("h3", {tabindex: -1}, "Archive preview");
+      const title = node("h3", {tabindex: -1}, isHar ? "Archive preview" : "Collection preview");
       const rows = result.exchanges.map(item => {
         let operation = hint("No matching operation in this project.");
         if (item.operations.length === 1) operation = code(item.operations[0]);
@@ -1248,11 +1254,11 @@ function harImport() {
       });
       replace(preview, title, node("ol", {class: "import-preview"}, rows),
         result.exchanges.some(item => item.operations.length) ?
-          form({label: "Save archive cases", async run() {
-            const saved = await projectApi("har-import", {document, ticket: result.ticket, consent: true, choices});
+          form({label: `Save ${itemName} cases`, async run() {
+            const saved = await projectApi(`${kind}-import`, {document, ticket: result.ticket, consent: true, choices});
             if (!preview.isConnected) return;
             await loadPage();
-            message.textContent = `${saved.imported} archive cases saved.`;
+            message.textContent = `${saved.imported} ${itemName} cases saved.`;
             focusHeading();
           }}) : null);
       title.focus();
@@ -1307,7 +1313,7 @@ function offlineTools() {
       state.project.exceptions ? button("Export exception policy", () => download({
         text: state.project.exceptions, name: "endnext-exceptions.toml", type: "application/toml"
       })) : null),
-    harImport());
+    trafficImport("har"), trafficImport("postman"));
 }
 
 const resilienceContexts = new Map();

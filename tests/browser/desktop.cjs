@@ -294,7 +294,8 @@ async function flow(engine, service) {
     await verifyPostCapture(page);
     await verifyOfflineAndResilience(page, desktop.url, engine.name());
     await verifyComparisonStates(page, desktop.url);
-    await verifyHarImport(page, desktop.url);
+    await verifyTrafficImport(page, desktop.url, "har");
+    await verifyTrafficImport(page, desktop.url, "postman");
     await verifyMeasured(page, desktop.url, engine.name());
     await verifyPerformance(page, engine.name());
     assert.deepEqual(browserErrors, []);
@@ -655,19 +656,21 @@ async function verifyComparisonStates(page, url) {
   await visible(page.getByText("2 new failures · 1 existing failure", {exact: true}));
 }
 
-async function verifyHarImport(page, url) {
+async function verifyTrafficImport(page, url, format) {
+  const har = format === "har";
   await page.goto(url);
   await page.getByText("Import OpenAPI file", {exact: true}).click();
   await page.getByLabel("OpenAPI file", {exact: true}).setInputFiles(path.join(root, "examples/items.openapi.json"));
   await page.getByRole("button", {name: "Import OpenAPI", exact: true}).click();
   const nav = page.getByRole("navigation", {name: "Project"});
   await nav.getByRole("link", {name: "Import / Export"}).click();
-  await page.getByLabel("HTTP archive (HAR)", {exact: true}).setInputFiles(path.join(root, "examples/items.har"));
-  await page.getByRole("button", {name: "Preview HAR"}).click();
+  await page.getByLabel(har ? "HTTP archive (HAR)" : "Postman collection", {exact: true}).setInputFiles(
+    path.join(root, har ? "examples/items.har" : "examples/items.postman_collection.json"));
+  await page.getByRole("button", {name: har ? "Preview HAR" : "Preview collection"}).click();
   await visible(page.getByText("HTTP 200 · JSON response available"));
   await visible(page.getByText("No saved response. You can attach one later."));
-  await page.getByRole("button", {name: "Save archive cases"}).click();
-  await visible(page.getByText("2 archive cases saved."));
+  await page.getByRole("button", {name: har ? "Save archive cases" : "Save collection cases"}).click();
+  await visible(page.getByText(har ? "2 archive cases saved." : "2 collection cases saved."));
   await nav.getByRole("link", {name: "Operations", exact: true}).click();
   await page.getByRole("button", {name: "Review offline suite"}).click();
   await page.getByRole("button", {name: "Run offline suite", exact: true}).click();

@@ -124,6 +124,13 @@ stringa nel campo `/quantity`. Riaprire l'app e ripetere la verifica.
   concreti restano fuori dai casi salvati. Se un corpo JSON contiene campi o
   valori riconosciuti come sensibili, il corpo viene omesso e la verifica
   rimane incompleta.
+- **Import Postman collection** accetta collection JSON v2.0 e v2.1, anche
+  con cartelle. **Preview collection** mostra le richieste e gli esempi di
+  risposta salvati. **Save collection cases** conserva le richieste senza
+  risposta come casi da completare con **Attach response**. EndNext legge
+  il file offline, senza eseguire script, applicare autenticazione o inviare
+  richieste. Puoi provare `examples/items.postman_collection.json` nel
+  progetto Items. [Formato Postman v2.1](https://schema.postman.com/collection/json/v2.1.0/draft-07/docs/index.html)
 - In **Resilience** scegliere **Simulate a scenario** o **Measure a real
   client**. Si può riutilizzare uno scenario, crearne uno o visualizzare
   l'anteprima di un file da **Import scenario**. I template con alternative
