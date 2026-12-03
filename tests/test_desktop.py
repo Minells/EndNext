@@ -344,6 +344,47 @@ def test_offline_post_capture_mixed_export_baseline_and_expiration(
     )
 
 
+def test_reference_search_skips_incompatible_case_identity(desk, demo):
+    origin, _ = demo
+    project = desk.dispatch("/api/connect", {"address": origin + "/openapi.json"})
+    call = project_actions(desk, project["id"])
+
+    def run_capture(method, path):
+        name = "same-selection"
+        call(
+            "capture",
+            consent=True,
+            document=json.dumps(
+                {
+                    "case": name,
+                    "method": method,
+                    "path_template": path,
+                    "status": 200,
+                    "expected_status": 200,
+                    "media_type": "application/json",
+                    "body": {"quantity": 8},
+                }
+            ),
+        )
+        run = call("run", kind="suite", cases=[name])
+        assert finish(call, run)["exit_code"] == 0
+        return run["id"]
+
+    reference = run_capture("POST", "/capture")
+    incompatible = run_capture("GET", "/ready")
+    assert call("reference-suggestion", run=incompatible) == {"compared": 0}
+    current = run_capture("POST", "/capture")
+    suggestion = call("reference-suggestion", run=current)
+    assert suggestion["candidate"]["id"] == reference
+    assert suggestion["compared"] == 4
+    assert call("project")["project"]["baseline"] == ""
+    call("settings", baseline=reference)
+    assert (
+        call("review", run=current)["model"]["comparison"]["diff"]["compared_checks"]
+        == 4
+    )
+
+
 def test_resilience_editor_seed_measurement_assessment_correlation(desk, demo):
     origin, observations = demo
     project = desk.dispatch("/api/connect", {"address": origin + "/openapi.json"})

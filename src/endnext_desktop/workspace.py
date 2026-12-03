@@ -21,7 +21,7 @@ from endnext.inputs import MAX_BYTES, InputError, Json, JsonObject, decode_json
 from endnext.planner import MAX_CASES
 from endnext.policy import Target
 
-from .actions import review
+from .actions import comparable_reference, review, saved_report
 from .example import example
 from .resilience import Resilience
 
@@ -559,6 +559,52 @@ class Workspace:
             raise InputError("Choose a run from this project's history.")
         return row[0], row[1]
 
+    def _suggest_reference(self, identifier: str, run: str) -> JsonObject:
+        row = self.db.execute(
+            "SELECT rowid, payload, evidence FROM runs "
+            "WHERE project=? AND id=? AND state='complete'",
+            (identifier, run),
+        ).fetchone()
+        if row is None or row[2] is None:
+            return {"compared": 0}
+        sequence, payload, evidence = row
+        current = decode_json(payload.encode(), "run")
+        names = current.get("cases")
+        if not isinstance(names, list) or not names:
+            return {"compared": 0}
+        selection = sorted(map(str, names))
+        report = saved_report(evidence)
+        candidates = self.db.execute(
+            "SELECT id, started, payload FROM runs WHERE project=? AND rowid<? "
+            "AND state='complete' AND evidence IS NOT NULL ORDER BY rowid DESC",
+            (identifier, sequence),
+        )
+        for candidate, started, payload in candidates:
+            metadata = decode_json(payload.encode(), "run")
+            other_names = metadata.get("cases")
+            if (
+                not isinstance(other_names, list)
+                or sorted(map(str, other_names)) != selection
+                or any(
+                    metadata.get(key) != current.get(key)
+                    for key in ("kind", "environment", "prefix", "scope")
+                )
+            ):
+                continue
+            previous = self.db.execute(
+                "SELECT evidence FROM runs WHERE id=?", (candidate,)
+            ).fetchone()[0]
+            try:
+                compared = comparable_reference(report, saved_report(previous))
+            except InputError:
+                continue
+            if compared:
+                return {
+                    "compared": compared,
+                    "candidate": {"id": candidate, "started": started, **metadata},
+                }
+        return {"compared": 0}
+
     def _save_case(self, project: JsonObject, data: JsonObject) -> None:
         from endnext.inputs import Fixture
         from endnext.planner import PlanConfig
@@ -820,12 +866,8 @@ class Workspace:
                     )
                 process.kill()
             return {"cancelled": True}
-        if path == "/api/reference-preview":
-            report, _ = self._load_run(identifier, string(data, "run"))
-            before, _ = self._load_run(identifier, string(data, "candidate"))
-            if not report or not before:
-                raise InputError("Both runs need saved evidence for a comparison.")
-            return review(self.work, report, before, "", "reference", None)
+        if path == "/api/reference-suggestion":
+            return self._suggest_reference(identifier, string(data, "run"))
         if path in {"/api/review", "/api/export"}:
             report, observation = self._load_run(identifier, string(data, "run"))
             if report is None:

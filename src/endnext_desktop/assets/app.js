@@ -1017,17 +1017,11 @@ function runsView() {
   const previous = older[0];
   const suggestion = node("div");
   if (current?.state === "complete" && !state.project.baseline) {
-    const candidate = older.find(entry => entry.state === "complete" && entry.has_evidence &&
-      entry.kind === current.kind && entry.environment === current.environment && entry.prefix === current.prefix &&
-      entry.scope === current.scope && (entry.cases ?? []).length === (current.cases ?? []).length &&
-      (entry.cases ?? []).every(name => current.cases.includes(name)));
-    if (candidate) {
-      projectApi("reference-preview", {run: current.id, candidate: candidate.id}).then(({compared}) => {
-        if (suggestion.isConnected && compared > 0) suggestion.append(
-          hint(`Previous result with ${compared} comparable checks: ${runLabel(candidate)}`),
-          button("Use previous result as reference", event => work(event.currentTarget, "Saving reference…", () => setBaseline(candidate.id))));
-      }).catch(() => {});
-    }
+    projectApi("reference-suggestion", {run: current.id}).then(({compared, candidate}) => {
+      if (suggestion.isConnected && candidate) suggestion.append(
+        hint(`Previous result with ${compared} comparable checks: ${runLabel(candidate)}`),
+        button("Use previous result as reference", event => work(event.currentTarget, "Saving reference…", () => setBaseline(candidate.id))));
+    }).catch(() => {});
   }
   return node("div", {class: "runs-layout"}, detail,
     node("aside", {class: "run-tools", "aria-label": "Run history and baseline"},

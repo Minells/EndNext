@@ -2,17 +2,40 @@
 
 import json
 import tempfile
+from collections.abc import Iterator
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
 from endnext.answer import summarize
-from endnext.baseline import compare, render_diff, render_summary
+from endnext.baseline import CheckKey, compare, render_diff, render_summary
 from endnext.dashboard import load_dashboard
 from endnext.dashboard_html import render_dashboard
 from endnext.exceptions import load_exceptions
-from endnext.inputs import InputError
+from endnext.inputs import MAX_BYTES, InputError, decode_json
 from endnext.reporting import SavedReport, render
+
+
+def saved_report(blob: bytes) -> SavedReport:
+    if len(blob) > MAX_BYTES:
+        raise InputError("The report exceeds the evidence size limit.")
+    return SavedReport.from_document(decode_json(blob, "report"))
+
+
+def comparable_reference(current: SavedReport, candidate: SavedReport) -> int:
+    def executed(report: SavedReport) -> Iterator[CheckKey]:
+        for case in report.cases:
+            for assertion in case.assertions:
+                if assertion.verdict in {"PASS", "FAIL", "WARN"}:
+                    yield CheckKey.for_case(case, assertion.rule)
+
+    def controls(report: SavedReport) -> dict[tuple[str, str], CheckKey]:
+        return {(key.case, key.rule): key for key in executed(report)}
+
+    previous, actual = controls(candidate), controls(current)
+    if any(previous[key] != actual[key] for key in previous.keys() & actual.keys()):
+        return 0
+    return compare(candidate, current).compared_checks
 
 
 def review(
@@ -88,15 +111,9 @@ def review(
                 "name": "endnext-observation.json",
                 "type": "application/json",
             }
-        if format not in {"", "headline", "reader", "reference"}:
+        if format not in {"", "headline", "reader"}:
             raise InputError("Choose a supported export format.")
         model = load_dashboard(current, before, waived)
-        if format == "reference":
-            return {
-                "compared": model.comparison.diff.compared_checks
-                if model.comparison
-                else 0
-            }
         answer = asdict(summarize(model))
         if format == "headline":
             return answer
