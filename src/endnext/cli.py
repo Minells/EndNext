@@ -18,7 +18,7 @@ from .contract import Contract
 from .correlation import correlate, render_correlation
 from .dashboard import load_dashboard, publish_dashboard
 from .dashboard_html import render_dashboard
-from .evidence import Assertion, Inventory, Operation, counts
+from .evidence import Assertion, Inventory, Operation, counts, report_version
 from .exceptions import load_exceptions
 from .inputs import InputError
 from .planner import Plan, PlanConfig, build_plan
@@ -444,7 +444,14 @@ def _show_check(result: CheckResult, output_format: str) -> int:
         )
         for detail in result.assertions:
             if detail is not assertion:
-                print(f"  {detail.verdict} {detail.rule} · {detail.reason}")
+                location = (
+                    "" if detail.field is None else f" at {detail.field or '(root)'}"
+                )
+                print(
+                    f"  {detail.verdict} {detail.rule}{_terminal(location)} · {detail.reason}"
+                )
+        if any(detail.truncated for detail in result.assertions):
+            print("Schema findings were truncated. Additional problems may remain.")
         print(format_counts(counts(result.assertions)))
     return result.exit_code
 
@@ -540,6 +547,12 @@ def _show_scan(
     if output_format == "json":
         payload = asdict(run)
         del payload["measurement"]
+        for case, document in zip(run.cases, payload["cases"], strict=True):
+            document["assertions"] = [
+                assertion.to_report() for assertion in case.assertions
+            ]
+            if case.assertion is not None:
+                document["assertion"] = case.assertion.to_report()
         if proxy is not None and run.measurement is not None:
             payload["proxy_observation"] = {
                 **asdict(proxy),
@@ -549,7 +562,9 @@ def _show_scan(
         print(
             json.dumps(
                 {
-                    "schema_version": "2",
+                    "schema_version": report_version(
+                        item for case in run.cases for item in case.assertions
+                    ),
                     "engine_version": engine_version,
                     "run_id": str(uuid4()),
                     "contract_digest": f"sha256:{digest}",

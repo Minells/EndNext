@@ -409,12 +409,13 @@ structured output. Terminal and Markdown output are intended for people.
 For commands that write JSON, a finding or an incomplete run can still produce
 evidence. Check the exit code as well as the output before using it as a baseline.
 
-`report` and `diff` read evidence reports with `schema_version` `"1"` or `"2"`.
-You can compare a saved v1 baseline directly with v2 evidence. V1 records can
+`report` and `diff` read evidence reports with `schema_version` `"1"`, `"2"`, or `"3"`.
+You can compare a saved v1 or v2 baseline with v3 evidence. V1 records can
 carry a single assertion, and the reader derives counts from the assertions
 present. V2 records carry `assertions` arrays and aggregate `counts` that must
-match those arrays. Both versions support an individual case or a `cases`
-array. The JSON emitted by `diff` has its own schema (`baseline_diff`, version
+match those arrays. V3 adds schema finding identity and truncation metadata.
+The engine records up to 32 distinct schema findings per response. All versions
+support an individual case or a `cases` array. The JSON emitted by `diff` has its own schema (`baseline_diff`, version
 `"1"`). Save the original evidence files for future comparisons. The comparison
 exposes `blocking_regressions` and `incomplete_verification` independently.
 Both can be true when the exit code is `1`. A comparison with incomplete
@@ -422,7 +423,9 @@ selected operation coverage exits with `2` when no regression blocks.
 Reports produced before operation coverage was added still compare using
 their saved assertions.
 
-The same finding has the same fingerprint across compatible report versions.
+Legacy findings retain their fingerprints. Individual v3 schema findings add
+the constraint identity to their fingerprint. The comparison recognizes a
+legacy schema finding by its location when there is a unique match.
 `diff` and `correlate` use `sha256:` followed by the lowercase SHA-256 hex digest
 of a compact JSON array with non-ASCII characters escaped. In order, its fields
 are the uppercased HTTP method, exact path template, case name, source kind,

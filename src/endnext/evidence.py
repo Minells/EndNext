@@ -39,6 +39,8 @@ VERDICTS: tuple[Verdict, ...] = (
     "PASS",
     "SKIPPED",
 )
+SCHEMA_RULE = "response.body.schema"
+SCHEMA_FINDING_LIMIT = 32
 
 
 @dataclass(frozen=True)
@@ -49,6 +51,20 @@ class Assertion:
     reason: str
     field: str | None = None
     observed_type: str | None = None
+    constraint: str | None = None
+    truncated: bool = False
+
+    def to_report(self) -> dict[str, object]:
+        document = asdict(self)
+        if self.constraint is None:
+            del document["constraint"]
+        if not self.truncated:
+            del document["truncated"]
+        return document
+
+
+def report_version(assertions: Iterable[Assertion]) -> str:
+    return "3" if any(item.constraint is not None for item in assertions) else "2"
 
 
 def counts(assertions: Iterable[Assertion]) -> dict[str, int]:
@@ -79,7 +95,7 @@ def report(
     if acquired_at is not None:
         observation["acquired_at"] = acquired_at
     return {
-        "schema_version": "2",
+        "schema_version": report_version(assertions),
         "engine_version": engine_version,
         "run_id": str(uuid4()),
         "contract_digest": f"sha256:{contract_digest}",
@@ -87,7 +103,7 @@ def report(
         "operation": asdict(operation),
         "source": {"kind": "imported_fixture", "fixture": fixture},
         "observation": observation,
-        **asdict(assertion),
-        "assertions": [asdict(item) for item in assertions],
+        **assertion.to_report(),
+        "assertions": [item.to_report() for item in assertions],
         "counts": counts(assertions),
     }

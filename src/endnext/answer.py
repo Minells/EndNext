@@ -132,6 +132,18 @@ def summarize(model: Dashboard) -> Answer:
         if report.counts[key]:
             limits.append(f"{label}: {report.counts[key]}.")
     if lead and lead.assertion.verdict in {"FAIL", "WARN"}:
+        if lead.assertion.constraint is not None:
+            additional = (
+                sum(
+                    assertion.constraint is not None
+                    for assertion in lead.case.assertions
+                )
+                - 1
+            )
+            if additional:
+                limits.append(
+                    f"{_count(additional, 'other schema problem')} in this response."
+                )
         gap = next(
             (
                 e
@@ -145,6 +157,8 @@ def summarize(model: Dashboard) -> Answer:
             limits.append(
                 f"{gap.case.operation.method} {gap.case.operation.path_template}: {gap.assertion.reason}"
             )
+    if any(entry.assertion.truncated for entry in model.results):
+        limits.append("Schema findings were truncated. Additional problems may remain.")
     if report.coverage and report.coverage.incomplete:
         limits.append(
             f"Operations with incomplete verification: {report.coverage.incomplete}."

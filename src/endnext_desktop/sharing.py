@@ -155,6 +155,8 @@ def summary(model: Dashboard, answer: Answer, raw: JsonObject) -> dict[str, obje
         lines.append(
             f"Comparison: {diff.compared_checks} comparable checks, {diff.counts['unverified']} unverified."
         )
+    if any(entry.assertion.truncated for entry in results):
+        lines.append("Schema findings were truncated. Additional problems may remain.")
     return {
         "lines": lines,
         "acquired_at": acquisition_time(observed.get("acquired_at")),

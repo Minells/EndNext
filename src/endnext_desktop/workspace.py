@@ -132,7 +132,7 @@ class Workspace:
 
     def _migrate(self) -> None:
         schema = self.db.execute("PRAGMA user_version").fetchone()[0]
-        if schema not in (0, 1, 2):
+        if schema not in (0, 1, 2, 3):
             raise InputError("This project store requires a newer EndNext version.")
         if schema == 0:
             with self.db:
@@ -145,8 +145,8 @@ class Workspace:
                     PRAGMA user_version = 1;
                     COMMIT;
                 """)
-        if schema < 2:
-            recent.migrate(self.db)
+        if schema < 3:
+            recent.migrate(self.db, schema)
 
     def _recover(self) -> None:
         with self.db:

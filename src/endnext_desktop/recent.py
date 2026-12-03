@@ -4,23 +4,27 @@ import json
 import sqlite3
 
 from endnext.baseline import CheckKey
+from endnext.evidence import SCHEMA_RULE
 from endnext.inputs import InputError, JsonObject, decode_json
 
 from .actions import saved_report
 
 
-def migrate(db: sqlite3.Connection) -> None:
+def migrate(db: sqlite3.Connection, schema: int) -> None:
     with db:
         db.execute("BEGIN IMMEDIATE")
+        if schema == 2:
+            db.execute("DROP TABLE recent_findings")
         db.execute("""
             CREATE TABLE recent_findings (
                 project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
                 context TEXT NOT NULL, check_id TEXT NOT NULL, field TEXT NOT NULL,
+                constraint_id TEXT NOT NULL,
                 operation TEXT NOT NULL, verdict TEXT NOT NULL,
                 changed_run TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
                 verified_run TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
                 changed_order INTEGER NOT NULL,
-                PRIMARY KEY (project, context, check_id, field)
+                PRIMARY KEY (project, context, check_id, field, constraint_id)
             )
         """)
         db.execute(
@@ -35,7 +39,7 @@ def migrate(db: sqlite3.Connection) -> None:
             db.execute(
                 "UPDATE runs SET payload=? WHERE id=?", (json.dumps(metadata), run)
             )
-        db.execute("PRAGMA user_version = 2")
+        db.execute("PRAGMA user_version = 3")
 
 
 def record(
@@ -68,6 +72,29 @@ def record(
         [metadata.get(part) for part in ("environment", "prefix", "digest")]
     )
     for case in report.cases:
+        reported_schema = [
+            assertion
+            for assertion in case.assertions
+            if assertion.constraint is not None
+        ]
+        if reported_schema and not any(item.truncated for item in reported_schema):
+            key = CheckKey.for_case(case, SCHEMA_RULE)
+            present = {(item.field or "", item.constraint) for item in reported_schema}
+            match = (project, context, key.fingerprint(None))
+            absent = db.execute(
+                "SELECT field, constraint_id FROM recent_findings WHERE project=? AND context=? "
+                "AND check_id=? AND verdict='FAIL' AND constraint_id<>''",
+                match,
+            ).fetchall()
+            db.executemany(
+                "UPDATE recent_findings SET verdict='PASS', changed_run=?, verified_run=?, changed_order=? "
+                "WHERE project=? AND context=? AND check_id=? AND field=? AND constraint_id=?",
+                (
+                    (run, run, sequence, *match, field, constraint)
+                    for field, constraint in absent
+                    if (field, constraint) not in present
+                ),
+            )
         for assertion in case.assertions:
             key = CheckKey.for_case(case, assertion.rule)
             match = (project, context, key.fingerprint(None))
@@ -80,8 +107,8 @@ def record(
                 )
             elif assertion.verdict in {"FAIL", "WARN"}:
                 db.execute(
-                    """INSERT INTO recent_findings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(project, context, check_id, field) DO UPDATE SET
+                    """INSERT INTO recent_findings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(project, context, check_id, field, constraint_id) DO UPDATE SET
                         verified_run=excluded.verified_run,
                         changed_run=CASE WHEN verdict=excluded.verdict THEN changed_run ELSE excluded.changed_run END,
                         changed_order=CASE WHEN verdict=excluded.verdict THEN changed_order ELSE excluded.changed_order END,
@@ -89,6 +116,7 @@ def record(
                     (
                         *match,
                         assertion.field or "",
+                        assertion.constraint or "",
                         f"{key.method} {key.path_template}",
                         assertion.verdict,
                         run,

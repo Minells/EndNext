@@ -11,6 +11,12 @@ Entrambe le fixture selezionano `GET /items/{id}` (`getItem`), status `200` e `a
 
 Un errore degli input o del motore esce con codice `2`. Nessun canale esporta il valore del campo sentinella, compresi i percorsi di errore.
 
+Una risposta può produrre fino a 32 difformità di schema. Il risultato mostra
+la prima difformità, il numero di altre rilevate e l'eventuale troncamento.
+Il report v3 conserva un'identità per ogni difformità. I report v1 e v2
+rimangono leggibili. La [decisione sulle identità](SCHEMA_FINDING_IDENTITIES.md)
+descrive confronti, eccezioni e conteggi.
+
 ## Prova e decisione
 
 - `OpenAPI.from_dict` ha accettato il contratto. `OpenAPI.iter_response_errors` con `V31ResponseDataValidator` ha risolto lo schema interno e restituito zero errori per il primo caso. Il secondo ha restituito `InvalidData` con causa `InvalidSchemaValue`. Il dettaglio strutturato ha esposto percorso `quantity`, keyword `type` e tipo atteso `integer`. Il messaggio grezzo della causa conteneva la sentinella. L'adapter usa il percorso e i nomi dei tipi, senza serializzare eccezioni o valori. [API pubbliche di validazione](https://openapi-core.readthedocs.io/en/stable/validation/)

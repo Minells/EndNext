@@ -54,7 +54,7 @@ def correlate(scan_path: Path, resilience_path: Path) -> Correlation:
     link = scan_document.get("proxy_observation")
     requests_attempted = scan_document.get("requests_attempted")
     if (
-        scan_document.get("schema_version") != "2"
+        scan_document.get("schema_version") not in {"2", "3"}
         or not isinstance(link, dict)
         or type(requests_attempted) is not int
         or requests_attempted != 1
@@ -120,7 +120,9 @@ def correlate(scan_path: Path, resilience_path: Path) -> Correlation:
             assertion.rule,
             assertion.verdict,
             assertion.field,
-            CheckKey.for_case(case, assertion.rule).fingerprint(assertion.field),
+            CheckKey.for_case(case, assertion.rule).fingerprint(
+                assertion.field, assertion.constraint
+            ),
         )
         for assertion in case.assertions
         if assertion.verdict in {"FAIL", "WARN"}

@@ -637,6 +637,21 @@ async function verifyComparisonStates(page, url) {
   await visible(page.getByText("This v1 report has no operation coverage.", {exact: true}));
   await visible(page.getByText("No comparable checks", {exact: true}));
   await visible(page.getByText("Comparison incomplete", {exact: true}));
+
+  const findings = ["price", "quantity", "revision"].map((field, index) => ({
+    rule: "response.body.schema", verdict: "FAIL", field: "/" + field,
+    expectation: "integer", observed_type: "string", reason: "Synthetic evidence",
+    constraint: String(index).repeat(64),
+  }));
+  const multi = {schema_version: "3", cases: [{case: "same-case",
+    operation: {method: "GET", path_template: "/items/{id}"},
+    source: {kind: "imported_fixture"}, assertions: findings}],
+    counts: {ERROR: 0, INCONCLUSIVE: 0, FAIL: 3, WARN: 0, PASS: 0, SKIPPED: 0}};
+  await page.getByText("Import evidence", {exact: true}).click();
+  await page.getByLabel("Saved evidence report").setInputFiles(jsonFile("findings.json", multi));
+  await page.getByRole("button", {name: "Import report", exact: true}).click();
+  await visible(page.getByRole("region", {name: "Verification summary"}).getByText(/2 other schema problems/));
+  await visible(page.getByText("2 new failures · 1 existing failure", {exact: true}));
 }
 
 async function verifyMeasured(page, url, engine) {

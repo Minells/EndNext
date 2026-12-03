@@ -240,11 +240,15 @@ def _detail(
         reported = f'<p class="evidence-role">{role} {_state(assertion.verdict)}</p>'
         if change.current is None:
             other = (
-                '<p class="notice">This check is missing from the current report.</p>'
+                '<p class="notice">The current schema check no longer found this problem.</p>'
+                if finding.kind == "resolved_failure"
+                else '<p class="notice">This check is missing from the current report.</p>'
             )
         elif change.baseline is None:
             other = (
-                '<p class="muted notice">This check is missing from the baseline.</p>'
+                '<p class="muted notice">The baseline schema check did not find this problem.</p>'
+                if finding.baseline and finding.baseline.verdict == "PASS"
+                else '<p class="muted notice">This check is missing from the baseline.</p>'
             )
         else:
             other = (

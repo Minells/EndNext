@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from .contract import Contract
 from .coverage import Coverage, OperationCoverage
-from .evidence import Assertion, Operation, counts
+from .evidence import Assertion, Operation, counts, report_version
 from .inputs import MAX_BYTES, Fixture, InputError
 from .planner import Case, PlanConfig, PlannedCase, build_plan, load_plan_fixture
 from .reporting import SavedReport, render
@@ -46,7 +46,7 @@ class SuiteCase:
             "operation": asdict(self.operation),
             "source": self.source,
             "observation": observation,
-            "assertions": [asdict(assertion) for assertion in self.assertions],
+            "assertions": [assertion.to_report() for assertion in self.assertions],
         }
 
 
@@ -149,6 +149,7 @@ def run_suite(
             executed = any(assertion.verdict in _EXECUTED for assertion in assertions)
             incomplete = not executed or any(
                 assertion.verdict in {"ERROR", "INCONCLUSIVE"}
+                or assertion.truncated
                 or (assertion.rule == "suite.case" and assertion.verdict == "SKIPPED")
                 for assertion in assertions
             )
@@ -160,7 +161,9 @@ def run_suite(
 
     totals = counts(assertion for case in outcomes for assertion in case.assertions)
     report = {
-        "schema_version": "2",
+        "schema_version": report_version(
+            assertion for case in outcomes for assertion in case.assertions
+        ),
         "engine_version": engine_version,
         "run_id": str(uuid4()),
         "contract_digest": f"sha256:{contract.digest}",

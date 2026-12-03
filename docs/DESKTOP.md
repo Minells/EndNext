@@ -169,7 +169,13 @@ per verificare la riapertura su una copia del database.
 
 ## Verifica guidata e lettura dei risultati
 
-Al primo avvio, **Try an offline example** apre un esempio isolato dai progetti personali. I tre esiti confrontano risposte sintetiche verificate dal motore. **Open a saved result** legge un report JSON EndNext v1 o v2 senza richiedere un contratto o creare un progetto. Il file rimane in memoria per la visita. Per conservarlo nello storico di un progetto usare **Import evidence** in Runs.
+Al primo avvio, **Try an offline example** apre un esempio isolato dai progetti personali. I tre esiti confrontano risposte sintetiche verificate dal motore. **Open a saved result** legge un report JSON EndNext v1, v2 o v3 senza richiedere un contratto o creare un progetto. Il file rimane in memoria per la visita. Per conservarlo nello storico di un progetto usare **Import evidence** in Runs.
+
+Quando una risposta viola più vincoli di schema, **Verification summary** mostra
+il problema principale e il numero degli altri problemi in quella risposta.
+**Case evidence** espone le singole difformità. Nella verifica con riferimento,
+un'eccezione si registra sul finding selezionato. Il troncamento è visibile
+anche nel report HTML.
 
 Collegando un servizio, Operations indica quali casi selezionati sono pronti. Quando alcuni attendono dati, **Review ready cases** apre l’anteprima del solo gruppo pronto e indica quanti casi restano fuori. **Review live run** mantiene la selezione completa. In entrambi i percorsi l’invio live richiede l’approvazione del piano.
 

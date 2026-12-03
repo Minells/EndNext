@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from test_check import FAIL, PASS, SENTINEL, cli, run_cli, write_json
+from test_check import CONTRACT, FAIL, PASS, SENTINEL, cli, run_cli, write_json
 
 
 def _record(
@@ -80,6 +80,120 @@ def test_diff_installed_cli_compares_actual_check_reports_offline(tmp_path):
     against_legacy = _diff(legacy_path, current)
     assert against_legacy.returncode == 1
     assert json.loads(against_legacy.stdout)["compared_checks"] == 1
+
+
+def test_schema_findings_keep_separate_identity_across_cli_html_and_exceptions(
+    tmp_path,
+):
+    contract = json.loads(CONTRACT.read_text())
+    schema = contract["components"]["schemas"]["Item"]
+    fields = ("price", "quantity", "revision")
+    schema["properties"] = {field: {"type": "integer"} for field in fields}
+    contract_path = write_json(tmp_path / "contract.json", contract)
+    fixture = json.loads(PASS.read_text())
+
+    def report(name, body, expected_exit):
+        path = write_json(tmp_path / "fixture.json", {**fixture, "body": body})
+        check = cli(contract_path, path, offline=True)
+        assert check.returncode == expected_exit, check.stderr
+        return write_json(tmp_path / name, json.loads(check.stdout))
+
+    good = report("pass.json", dict.fromkeys(fields, 1), 0)
+    bad = report("three.json", dict.fromkeys(fields, SENTINEL), 1)
+    reordered = report("reordered.json", dict.fromkeys(reversed(fields), SENTINEL), 1)
+    repaired = report(
+        "repaired.json", {**dict.fromkeys(fields, SENTINEL), "quantity": 1}, 1
+    )
+    bad_report = json.loads(bad.read_text())
+    assert bad_report["schema_version"] == "3"
+    assert bad_report["counts"]["FAIL"] == 3
+    assert SENTINEL not in bad.read_text()
+    changes = json.loads(_diff(good, bad).stdout)["changes"]
+    identity = {
+        finding["current"]["field"]: finding["current"]["fingerprint"]
+        for finding in changes
+    }
+    assert len(set(identity.values())) == 3
+    assert json.loads(_diff(good, reordered).stdout)["changes"] == changes
+    delta = json.loads(_diff(bad, repaired).stdout)
+    assert delta["compared_checks"] == 3
+    assert {
+        (c["kind"], (c["baseline"] or c["current"])["field"]) for c in delta["changes"]
+    } == {
+        ("existing_failure", "/price"),
+        ("resolved_failure", "/quantity"),
+        ("existing_failure", "/revision"),
+    }
+    policy = tmp_path / "exceptions.toml"
+    policy.write_text(
+        f'[exceptions."{identity["/quantity"]}"]\nreason="Synthetic exception"\nexpires_on=9999-12-31\n'
+    )
+    waived = run_cli(
+        "diff", good, bad, "--format", "json", "--exceptions", policy, offline=True
+    )
+    assert waived.returncode == 1
+    findings = json.loads(waived.stdout)["changes"]
+    assert [c["current"]["field"] for c in findings if c.get("exception")] == [
+        "/quantity"
+    ]
+    destination = tmp_path / "report.html"
+    html = run_cli(
+        "dashboard",
+        bad,
+        "--baseline",
+        good,
+        "--exceptions",
+        policy,
+        "--output",
+        destination,
+        offline=True,
+    )
+    assert html.returncode == 0, html.stderr
+    content = destination.read_text()
+    assert all(f"/{name}" in content for name in fields)
+    assert "2 other schema problems" in content and "Synthetic exception" in content
+    older, _ = _saved_reports(
+        tmp_path, [_record(fixture["case"], "FAIL", field="/quantity")], []
+    )
+    legacy_delta = json.loads(_diff(older, bad).stdout)
+    assert legacy_delta["counts"]["existing_failure"] == 1
+    assert legacy_delta["counts"]["new_failure"] == 2
+    legacy_identity = next(
+        c["baseline"]["fingerprint"]
+        for c in legacy_delta["changes"]
+        if c["kind"] == "existing_failure"
+    )
+    policy.write_text(
+        policy.read_text().replace(identity["/quantity"], legacy_identity)
+    )
+    legacy_waiver = run_cli(
+        "diff", good, bad, "--format", "json", "--exceptions", policy, offline=True
+    )
+    assert [
+        item["current"]["field"]
+        for item in json.loads(legacy_waiver.stdout)["changes"]
+        if "exception" in item
+    ] == ["/quantity"]
+
+
+def test_schema_collection_is_bounded_and_truncation_reaches_comparison(tmp_path):
+    contract = json.loads(CONTRACT.read_text())
+    contract["components"]["schemas"]["Item"] = {
+        "type": "array",
+        "items": {"type": "integer"},
+    }
+    contract_path = write_json(tmp_path / "contract.json", contract)
+    fixture = json.loads(PASS.read_text())
+    bad = write_json(tmp_path / "fixture.json", {**fixture, "body": [SENTINEL] * 40})
+    current_check = cli(contract_path, bad, offline=True)
+    data = json.loads(current_check.stdout)
+    assert data["counts"]["FAIL"] == 32
+    assert sum(item.get("truncated", False) for item in data["assertions"]) == 1
+    current = write_json(tmp_path / "truncated.json", data)
+    comparison = json.loads(_diff(current, current).stdout)
+    assert comparison["counts"]["existing_failure"] == 32
+    assert comparison["truncated_checks"] == 1
+    assert comparison["exit_code"] == 2
 
 
 def test_fingerprint_ignores_operation_id_fixture_name_and_record_order(tmp_path):
