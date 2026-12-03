@@ -909,7 +909,7 @@ async function loadReview(run, target) {
     const checkedOperations = state.project.operations.filter(item => recorded.get(item.key)?.executed).length;
     const comparison = result.model.comparison;
     const [exportField, exportType] = field("Export format", "select", {}, [
-      ["evidence", "Evidence JSON"], ["html", "Standalone HTML"], ["text", "Report text"], ["markdown", "Report Markdown"],
+      ["evidence", "Evidence JSON"], ["html", "Standalone HTML"], ["sarif", "SARIF"], ["text", "Report text"], ["markdown", "Report Markdown"],
       ...(comparison ? [["diff_json", "Comparison JSON"], ["diff_text", "Comparison text"], ["summary", "Comparison summary"]] : []),
       ...(result.observed ? [["observation", "Client observation JSON"]] : [])
     ].map(([value, label]) => option(value, label, "evidence")));

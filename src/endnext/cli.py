@@ -35,6 +35,7 @@ from .resilience_evidence import (
 )
 from .resilience_proxy import serve_proxy
 from .resilience_scenario import materialize_scenario
+from .sarif import render_sarif
 from .scan import ScanRun, scan
 from .suite import run_suite
 
@@ -157,7 +158,13 @@ def main(argv: list[str] | None = None) -> int:
         "input_report", type=Path, help="Saved EndNext evidence JSON"
     )
     report_command.add_argument(
-        "--format", choices=("text", "markdown"), default="text"
+        "--format", choices=("text", "markdown", "sarif"), default="text"
+    )
+    report_command.add_argument(
+        "--baseline", type=Path, help="Baseline evidence for SARIF"
+    )
+    report_command.add_argument(
+        "--exceptions", type=Path, help="Finding exceptions for SARIF"
     )
     dashboard = commands.add_parser(
         "dashboard",
@@ -240,6 +247,20 @@ def main(argv: list[str] | None = None) -> int:
             publish_dashboard(args.output, render_dashboard(model))
             return 0
         if args.command == "report":
+            if args.format == "sarif":
+                print(
+                    render_sarif(
+                        load_dashboard(
+                            args.input_report, args.baseline, args.exceptions
+                        ),
+                        engine_version,
+                    )
+                )
+                return 0
+            if args.baseline is not None or args.exceptions is not None:
+                raise InputError(
+                    "--baseline and --exceptions require --format sarif for report."
+                )
             print(
                 render(
                     SavedReport.load(args.input_report),

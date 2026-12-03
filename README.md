@@ -434,6 +434,32 @@ appended when present. An absent field is JSON `null`, and the root JSON pointer
 is the empty string. Operation IDs, fixture filenames, run IDs, assertion
 order, verdicts, and message text are outside the fingerprint.
 
+### Export SARIF for review
+
+In EndNext Desktop, choose **Runs**, open a result and select **SARIF** under
+**Export evidence**. From the CLI, `endnext report current.json --format sarif`
+writes a SARIF 2.1.0 report to stdout. Add `--baseline baseline.json` and, when
+applicable, `--exceptions exceptions.toml` to include comparison and exception
+metadata. The export returns `0` when it writes a valid report. `endnext diff`
+continues to provide the comparison gate. EndNext gives each finding the same
+fingerprint used by the comparison. API evidence carries the operation and
+origin. Physical file and line annotations require an available source map.
+
+In GitHub Actions, generate and upload the SARIF with the installed EndNext CLI
+after collecting your report and before invoking the comparison gate.
+
+```yaml
+- name: Export EndNext SARIF
+  run: endnext report current.json --format sarif --baseline baseline.json > endnext.sarif
+- name: Upload EndNext SARIF artifact
+  uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+  with:
+    name: endnext-sarif
+    path: endnext.sarif
+```
+
+The artifact conforms to [OASIS SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/os/schemas/sarif-schema-2.1.0.json).
+
 ### Run the comparison in GitHub Actions
 
 After collecting your current report, use the EndNext composite Action on a Linux or macOS runner. Replace `ENDNEXT_COMMIT_SHA` with the full SHA of an EndNext commit containing the Action. Paths are relative to the workflow workspace, and absolute paths also work. The Action installs EndNext from its pinned revision, so the step works before a PyPI release is available.

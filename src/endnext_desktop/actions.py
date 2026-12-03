@@ -4,6 +4,7 @@ import tempfile
 from collections.abc import Iterator
 from dataclasses import asdict
 from datetime import UTC, datetime
+from importlib.metadata import version
 from pathlib import Path
 
 from endnext.answer import summarize
@@ -13,6 +14,7 @@ from endnext.dashboard_html import render_dashboard
 from endnext.exceptions import load_exceptions
 from endnext.inputs import MAX_BYTES, InputError, decode_json
 from endnext.reporting import SavedReport, render
+from endnext.sarif import render_sarif
 
 from .sharing import summary
 
@@ -64,6 +66,14 @@ def review(
                 "text": render_dashboard(load_dashboard(current, before, waived)),
                 "name": "endnext.html",
                 "type": "text/html",
+            }
+        if format == "sarif":
+            return {
+                "text": render_sarif(
+                    load_dashboard(current, before, waived), version("endnext")
+                ),
+                "name": "endnext.sarif",
+                "type": "application/sarif+json",
             }
         if format in {"text", "markdown"}:
             saved = SavedReport.load(current)

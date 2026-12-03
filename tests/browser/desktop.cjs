@@ -654,6 +654,15 @@ async function verifyComparisonStates(page, url) {
   await page.getByRole("button", {name: "Import report", exact: true}).click();
   await visible(page.getByRole("region", {name: "Verification summary"}).getByText(/2 other schema problems/));
   await visible(page.getByText("2 new failures · 1 existing failure", {exact: true}));
+  await page.getByText("Export evidence", {exact: true}).click();
+  await page.getByLabel("Export format").selectOption("sarif");
+  const pendingSarif = page.waitForEvent("download");
+  await page.getByRole("button", {name: "Download export"}).click();
+  const sarifFile = path.join(scratch, "findings.sarif");
+  await (await pendingSarif).saveAs(sarifFile);
+  const [results] = JSON.parse(fs.readFileSync(sarifFile)).runs;
+  assert.deepEqual(results.results.map(result => result.properties.field).sort(), ["/price", "/quantity", "/revision"]);
+  assert.equal(new Set(results.results.map(result => result.fingerprints["endnext/v1"])).size, 3);
 }
 
 async function verifyTrafficImport(page, url, format) {

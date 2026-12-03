@@ -152,6 +152,49 @@ def test_schema_findings_keep_separate_identity_across_cli_html_and_exceptions(
     content = destination.read_text()
     assert all(f"/{name}" in content for name in fields)
     assert "2 other schema problems" in content and "Synthetic exception" in content
+    partial = _record("missing-response", "INCONCLUSIVE", field="/quantity")
+    partial["assertions"] = [partial.pop("assertion")]
+    mixed = write_json(
+        tmp_path / "mixed.json",
+        {
+            "schema_version": "3",
+            "cases": [bad_report, partial],
+            "counts": {**bad_report["counts"], "INCONCLUSIVE": 1},
+        },
+    )
+    exported = run_cli(
+        "report",
+        mixed,
+        "--format",
+        "sarif",
+        "--baseline",
+        good,
+        "--exceptions",
+        policy,
+        offline=True,
+    )
+    assert exported.returncode == 0, exported.stderr
+    sarif = json.loads(exported.stdout)
+    (sarif_run,) = sarif["runs"]
+    assert (
+        sarif["version"] == "2.1.0"
+        and sarif_run["properties"]["incompleteVerification"]
+    )
+    errors = [item for item in sarif_run["results"] if item["level"] == "error"]
+    assert {
+        item["properties"]["field"]: item["fingerprints"]["endnext/v1"]
+        for item in errors
+    } == identity
+    assert [
+        item["properties"]["field"] for item in errors if "suppressions" in item
+    ] == ["/quantity"]
+    assert all(
+        item["ruleId"] == "response.body.schema" and "locations" not in item
+        for item in errors
+    )
+    assert any(
+        item["properties"]["verdict"] == "INCONCLUSIVE" for item in sarif_run["results"]
+    )
     older, _ = _saved_reports(
         tmp_path, [_record(fixture["case"], "FAIL", field="/quantity")], []
     )
