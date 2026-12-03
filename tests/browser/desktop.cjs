@@ -314,7 +314,7 @@ async function verifyConnectionRecovery(page, service) {
   };
   const previous = service + "/incompatible.json";
   await connect(page, previous);
-  await visible(page.getByText(/Only OpenAPI 3.1/));
+  await visible(page.getByText(/Only OpenAPI 3.0.x and 3.1.x/));
   assert.equal(await page.getByLabel("Local service URL").getAttribute("aria-invalid"), "true");
   await page.getByRole("button", {name: "Use explicit schema URL"}).click();
   const schema = page.getByLabel("OpenAPI schema URL");
@@ -660,7 +660,8 @@ async function verifyTrafficImport(page, url, format) {
   const har = format === "har";
   await page.goto(url);
   await page.getByText("Import OpenAPI file", {exact: true}).click();
-  await page.getByLabel("OpenAPI file", {exact: true}).setInputFiles(path.join(root, "examples/items.openapi.json"));
+  await page.getByLabel("OpenAPI file", {exact: true}).setInputFiles(
+    path.join(root, har ? "examples/items.openapi.json" : "examples/items.openapi30.json"));
   await page.getByRole("button", {name: "Import OpenAPI", exact: true}).click();
   const nav = page.getByRole("navigation", {name: "Project"});
   await nav.getByRole("link", {name: "Import / Export"}).click();

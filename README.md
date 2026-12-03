@@ -6,7 +6,7 @@
   </picture>
 </h1>
 
-<p align="center"><strong>Open-source API verification for OpenAPI 3.1.</strong></p>
+<p align="center"><strong>Open-source API verification for OpenAPI 3.0 and 3.1.</strong></p>
 
 <p align="center">
   Validate captured JSON responses, run scoped checks against local services,<br>
@@ -52,10 +52,10 @@ resilience workflows, build instructions, and acceptance evidence.
 ## How it works
 
 ```text
-OpenAPI 3.1 contract + saved response         → check → JSON evidence
-OpenAPI 3.1 contract + TOML suite             → suite → JSON evidence
-OpenAPI 3.1 contract + TOML plan              → plan  → cases and request budget
-OpenAPI 3.1 contract + authorized local suite → scan  → JSON evidence
+OpenAPI contract + saved response         → check → JSON evidence
+OpenAPI contract + TOML suite             → suite → JSON evidence
+OpenAPI contract + TOML plan              → plan  → cases and request budget
+OpenAPI contract + authorized local suite → scan  → JSON evidence
 TOML dependency scenario → resilience → simulated HTTP evidence
 
 Saved evidence              → report → terminal or Markdown

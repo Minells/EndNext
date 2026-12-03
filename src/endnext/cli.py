@@ -195,7 +195,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     for command in (check, inspect, plan, suite, scan_command):
         command.add_argument(
-            "contract", type=Path, help="Local OpenAPI 3.1 JSON or YAML document"
+            "contract", type=Path, help="Local OpenAPI 3.0 or 3.1 JSON or YAML document"
         )
         command.add_argument(
             "--format", choices=("text", "json"), default="text", help="Output format"

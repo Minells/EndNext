@@ -704,7 +704,7 @@ def test_discovery_prefixed_docs_refresh_offline_import_and_v1(desk):
                 contract["info"]["version"] = status["version"]
                 data = json.dumps(contract)
             elif self.path == "/incompatible.json":
-                data = json.dumps({**contract, "openapi": "3.0.0"})
+                data = json.dumps({**contract, "openapi": "3.2.0"})
             else:
                 self.send_error(404)
                 return
@@ -717,7 +717,7 @@ def test_discovery_prefixed_docs_refresh_offline_import_and_v1(desk):
             pass
 
     with listening(Service) as origin:
-        with pytest.raises(InputError, match="Only OpenAPI 3.1.x"):
+        with pytest.raises(InputError, match="Only OpenAPI 3.0.x and 3.1.x"):
             desk.dispatch("/api/connect", {"address": origin + "/incompatible.json"})
         project = desk.dispatch("/api/connect", {"address": origin + "/prefix/guide"})
         assert project["schema_url"] == origin + "/prefix/schema.json"

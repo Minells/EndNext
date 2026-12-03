@@ -19,6 +19,14 @@ descrive confronti, eccezioni e conteggi.
 
 ## Prova e decisione
 
+EndNext seleziona il validatore di risposta della versione dichiarata dal
+contratto. Per OpenAPI 3.0.x applica `nullable`, i limiti esclusivi booleani e
+la semantica di `writeOnly` in lettura. Per 3.1.x continua a usare il dialetto
+JSON Schema 2020-12 dichiarato. I body di richiesta compaiono nell'inventario
+con i loro media type e riferimenti locali. L'osservazione verificata dal
+controllo offline è la risposta. Il contratto `examples/items.openapi30.json`
+contiene uno schema di richiesta e uno di risposta distinti. [OpenAPI 3.0.4](https://spec.openapis.org/oas/v3.0.4.html#schema-object)
+
 - `OpenAPI.from_dict` ha accettato il contratto. `OpenAPI.iter_response_errors` con `V31ResponseDataValidator` ha risolto lo schema interno e restituito zero errori per il primo caso. Il secondo ha restituito `InvalidData` con causa `InvalidSchemaValue`. Il dettaglio strutturato ha esposto percorso `quantity`, keyword `type` e tipo atteso `integer`. Il messaggio grezzo della causa conteneva la sentinella. L'adapter usa il percorso e i nomi dei tipi, senza serializzare eccezioni o valori. [API pubbliche di validazione](https://openapi-core.readthedocs.io/en/stable/validation/)
 - Il resolver predefinito supporta URI esterni. Nella prova con `SchemaPath.from_dict(handlers={})` un riferimento HTTPS ha raggiunto il tentativo di apertura intercettato dal test. EndNext controlla l'intero albero prima di consegnarlo alla libreria, ammette riferimenti a frammenti dello stesso documento e rifiuta `$id` e dialetti personalizzati. Il validatore legge il metaschema OpenAPI 3.1 incluso nella sua distribuzione. `servers` non determina destinazioni: il template dichiarato nella fixture identifica esattamente l'operazione.
 - L'alternativa con `openapi-schema-validator.OAS31Validator` e un `referencing.Registry` in memoria ha ottenuto gli stessi due esiti e la stessa posizione con rete bloccata. Avrebbe richiesto di gestire nell'adapter la selezione OpenAPI di operazione, status e media type. EndNext mantiene `openapi-core` per la precedenza degli status e la validazione degli schemi oggetto. Per gli schemi booleani alla radice, sui quali `openapi-core` 0.23.1 ha sollevato un `TypeError`, l'adapter applica direttamente la semantica di `true` e `false`.

@@ -1,4 +1,4 @@
-"""OpenAPI 3.1 adapter for offline response checks."""
+"""OpenAPI 3.0 and 3.1 adapter for offline response checks."""
 
 import hashlib
 import json
@@ -14,7 +14,10 @@ from jsonschema_path import SchemaPath
 from openapi_core import OpenAPI
 from openapi_core.templating.responses.exceptions import ResponseNotFound
 from openapi_core.templating.responses.finders import ResponseFinder
-from openapi_core.validation.schemas import oas31_schema_validators_factory
+from openapi_core.validation.schemas import (
+    oas30_read_schema_validators_factory,
+    oas31_schema_validators_factory,
+)
 from referencing.exceptions import Unresolvable
 
 from .evidence import (
@@ -91,6 +94,7 @@ class ResponseSelection:
 class Contract:
     api: OpenAPI
     digest: str
+    openapi_30: bool = False
 
     @classmethod
     def load(cls, path: Path) -> "Contract":
@@ -99,16 +103,31 @@ class Contract:
         version = document.get("openapi")
         if not isinstance(version, str):
             raise InputError("The contract requires an OpenAPI version.")
-        if not re.fullmatch(r"3\.1\.[0-9]+", version):
-            raise InputError("Only OpenAPI 3.1.x contracts are supported.")
+        if not re.fullmatch(r"3\.[01]\.[0-9]+", version):
+            raise InputError("Only OpenAPI 3.0.x and 3.1.x contracts are supported.")
+        openapi_30 = version.startswith("3.0.")
         _check_offline_references(document)
         try:
             api = OpenAPI.from_dict(document)
-        except (SchemaError, ValidationError, Unresolvable, RecursionError):
+        except ValidationError as error:
+            if openapi_30 and error.absolute_path:
+                location = "/" + "/".join(
+                    str(item).replace("~", "~0").replace("/", "~1")
+                    for item in error.absolute_path
+                    if isinstance(item, (str, int))
+                )
+                if len(location) <= 200 and location.isprintable():
+                    raise InputError(
+                        f"OpenAPI 3.0 could not read {location}. Check the fields against the 3.0 schema."
+                    ) from None
             raise InputError(
                 "The OpenAPI contract is invalid or has an unresolved reference."
             ) from None
-        return cls(api, hashlib.sha256(data).hexdigest())
+        except (SchemaError, Unresolvable, RecursionError):
+            raise InputError(
+                "The OpenAPI contract is invalid or has an unresolved reference."
+            ) from None
+        return cls(api, hashlib.sha256(data).hexdigest(), openapi_30)
 
     def inventory(self) -> Inventory:
         paths = self.api.spec / "paths"
@@ -192,7 +211,12 @@ class Contract:
                     "The boolean response schema accepts any JSON body.",
                 ),
             )
-        validator = oas31_schema_validators_factory.create(self.api.spec, schema)
+        factory = (
+            oas30_read_schema_validators_factory
+            if self.openapi_30
+            else oas31_schema_validators_factory
+        )
+        validator = factory.create(self.api.spec, schema)
         errors = validator.validator.iter_errors(_ordered(fixture.body))
         findings = _collect_failures(errors)
         if findings:

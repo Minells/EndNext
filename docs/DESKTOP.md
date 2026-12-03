@@ -49,7 +49,8 @@ L'artefatto di questa sessione è per macOS su Apple Silicon, con firma ad hoc p
    servizio, l'indirizzo Swagger o l'URL dello schema. Il servizio deve essere
    in loopback con porta esplicita. Dopo un errore, **Use explicit schema URL**
    conserva l'indirizzo e permette di correggerlo. Per lavorare da disco usare
-   **Import OpenAPI file**.
+   **Import OpenAPI file** con un contratto OpenAPI 3.0.x o 3.1.x. Il progetto
+   mostra la versione riconosciuta e usa le regole del contratto scelto.
 2. In **Operations**, il filtro aggiorna inventario e dettaglio mantenendo
    la selezione dei casi. Leggere lo stato sotto ogni operazione. Per il demo,
    **Set item ID** apre il caso sul campo da completare. Le risposte e le
