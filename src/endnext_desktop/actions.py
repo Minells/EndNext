@@ -6,6 +6,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
+from endnext.answer import summarize
 from endnext.baseline import compare, render_diff, render_summary
 from endnext.dashboard import load_dashboard
 from endnext.dashboard_html import render_dashboard
@@ -26,7 +27,6 @@ def review(
         folder = Path(temp)
         current = folder / "current.json"
         current.write_bytes(report)
-        saved = SavedReport.load(current)
         before = folder / "baseline.json" if baseline is not None else None
         if before is not None and baseline is not None:
             before.write_bytes(baseline)
@@ -42,6 +42,7 @@ def review(
                 "type": "text/html",
             }
         if format in {"text", "markdown"}:
+            saved = SavedReport.load(current)
             return {
                 "text": render(saved, markdown=format == "markdown"),
                 "name": "endnext.md" if format == "markdown" else "endnext.txt",
@@ -52,7 +53,7 @@ def review(
                 raise InputError("Choose a baseline before exporting a comparison.")
             delta = compare(
                 SavedReport.load(before),
-                saved,
+                SavedReport.load(current),
                 exceptions=load_exceptions(waived, today=datetime.now(UTC).date())
                 if waived
                 else None,
@@ -72,12 +73,14 @@ def review(
                 "type": "text/plain",
             }
         if format == "evidence":
+            SavedReport.load(current)
             return {
                 "text": report.decode(),
                 "name": "endnext-evidence.json",
                 "type": "application/json",
             }
         if format == "observation":
+            SavedReport.load(current)
             if observation is None:
                 raise InputError("This run has no linked client observation.")
             return {
@@ -85,12 +88,27 @@ def review(
                 "name": "endnext-observation.json",
                 "type": "application/json",
             }
-        if format:
+        if format not in {"", "headline", "reader", "reference"}:
             raise InputError("Choose a supported export format.")
         model = load_dashboard(current, before, waived)
+        if format == "reference":
+            return {
+                "compared": model.comparison.diff.compared_checks
+                if model.comparison
+                else 0
+            }
+        answer = asdict(summarize(model))
+        if format == "headline":
+            return answer
+        if format == "reader":
+            return {
+                "answer": answer,
+                "cases": [asdict(case) for case in model.current.cases],
+            }
         diff = model.comparison.diff if model.comparison is not None else None
         return {
             "model": asdict(model),
+            "answer": answer,
             "raw": json.loads(report),
             "observed": observation is not None,
             "comparison_status": {

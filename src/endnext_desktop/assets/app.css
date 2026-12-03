@@ -145,3 +145,17 @@ pre { white-space: pre-wrap; }
 .step-option .field { max-inline-size: 20rem; }
 .proxy-label { font-weight: 600; }
 .primary:disabled { background: var(--en-color-surface); color: var(--en-color-text-secondary); }
+
+.reader { max-inline-size: 55rem; margin-inline: auto; }
+.reader h1 { margin-block: 1.25rem; overflow-wrap: anywhere; }
+.answer-panel { padding: 1rem 1.25rem; margin-block-end: 1.25rem; border-inline-start: 4px solid var(--en-color-border-control); background: var(--en-color-surface); }
+.answer-panel[data-outcome="FAIL"], .answer-panel[data-outcome="ERROR"] { border-color: var(--en-color-error); }
+.answer-panel h2 { font-size: clamp(1.45rem, 3vw, 2rem); max-inline-size: 38ch; overflow-wrap: anywhere; text-wrap: balance; }
+.answer-panel p { margin-block: .45rem; max-inline-size: 72ch; }
+.answer-panel .case-actions { align-items: center; margin-block-start: .875rem; }
+.example-start { margin-block-start: 1rem; border-block-start: 1px solid var(--en-color-border); padding-block-start: 1rem; }
+.example-start a { display: inline-flex; min-block-size: 2.75rem; align-items: center; }
+.ready-guide strong { font-size: 1.125rem; }
+.recent-answer { display: block; min-block-size: 1px; }
+.ready-guide button { margin-block: .375rem; }
+.ready-guide > button { display: block; }

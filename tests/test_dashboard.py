@@ -8,7 +8,9 @@ import pytest
 from test_check import CONTRACT, EXAMPLES, run_cli, write_json
 
 import endnext
-from endnext.dashboard import publish_dashboard
+from endnext.answer import summarize
+from endnext.dashboard import load_dashboard, publish_dashboard
+from endnext.dashboard_html import render_dashboard
 from endnext.inputs import InputError
 
 
@@ -338,3 +340,49 @@ def test_dashboard_embeds_unmodified_official_assets():
         assert (package / "_dashboard_assets" / name).read_bytes() == (
             root / "assets" / "branding" / name
         ).read_bytes()
+
+
+def test_answer_separates_first_observation_partial_checks_and_resolution(tmp_path):
+    baseline = write_json(tmp_path / "before.json", _legacy())
+    current = write_json(
+        tmp_path / "current.json",
+        _legacy(
+            verdict="FAIL",
+            field="/quantity",
+            observed_type="string",
+            expectation="integer",
+        ),
+    )
+    answer = summarize(load_dashboard(current, None, None))
+    assert (
+        answer.title == "Failed check: /quantity contains text, expected a whole number"
+    )
+    assert answer.title in render_dashboard(load_dashboard(current, None, None))
+    assert summarize(load_dashboard(current, baseline, None)).title.startswith(
+        "New failure"
+    )
+    assert summarize(load_dashboard(current, current, None)).title.startswith(
+        "Existing failure"
+    )
+    assert "now pass" in summarize(load_dashboard(baseline, current, None)).title
+    different = write_json(
+        tmp_path / "different.json", _legacy(case="other", verdict="PASS")
+    )
+    answer = summarize(load_dashboard(current, different, None))
+    assert answer.title.startswith("First observed failure")
+    assert "No checks have executed results in both reports." in answer.limits
+    missing = _legacy(
+        case="missing", verdict="INCONCLUSIVE", reason="The fixture is missing."
+    )
+    mixed = write_json(
+        tmp_path / "mixed.json",
+        {
+            "schema_version": "1",
+            "cases": [_legacy(verdict="FAIL", reason="Unexpected response."), missing],
+        },
+    )
+    answer = summarize(load_dashboard(mixed, None, None))
+    assert answer.title.startswith("Failed check")
+    assert "Inconclusive checks: 1." in answer.limits
+    assert "fixture is missing" in answer.limits
+    assert "Contract coverage is unavailable" in answer.scope

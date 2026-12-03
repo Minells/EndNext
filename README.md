@@ -36,7 +36,9 @@ When an API response breaks its contract, you need to know which operation and f
 
 ## Use the macOS desktop app
 
-Open `EndNext.app` in Finder, then choose **Connect an API** and enter your
+Open `EndNext.app` in Finder. Choose **Try an offline example** to explore a regression,
+or **Open a saved result** to read an evidence report without a project.
+To verify your own API, choose **Connect an API** and enter your
 loopback service URL, Swagger documentation URL, or OpenAPI schema URL.
 Review the proposed cases in **Operations** and the evidence in **Runs**.
 Choose a baseline to compare a later run, or import an OpenAPI file to

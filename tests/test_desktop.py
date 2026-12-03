@@ -494,3 +494,31 @@ def test_discovery_prefixed_docs_refresh_offline_import_and_v1(desk):
     model = call("review", run=checked["id"])["model"]
     assert model["comparison"]["diff"]["compared_checks"] == 0
     assert model["comparison"]["baseline"]["coverage"] is None
+
+
+def test_readonly_examples_and_report_do_not_create_projects_or_expose_raw_input(desk):
+    for scenario, title in (
+        ("regression", "New failure"),
+        ("existing", "Existing failure"),
+        ("incomplete", "Some checks still need evidence"),
+    ):
+        result = desk.dispatch("/api/example", {"scenario": scenario})
+        assert result["answer"]["title"].startswith(title)
+        assert result["cases"][0]["source"] == "imported_fixture"
+    with pytest.raises(InputError, match="available example"):
+        desk.dispatch("/api/example", {"scenario": "unknown"})
+    document = {
+        "schema_version": "1",
+        "case": "one",
+        "operation": {"method": "GET", "path_template": "/item"},
+        "source": "imported_fixture",
+        "verdict": "PASS",
+        "rule": "response.body.schema",
+        "reason": "Good.",
+        "expectation": "integer",
+        "raw_body": "private-value",
+    }
+    opened = desk.dispatch("/api/read-report", {"document": json.dumps(document)})
+    assert opened["answer"]["title"] == "The recorded checks passed"
+    assert "private-value" not in json.dumps(opened)
+    assert desk.dispatch("/api/projects", {}) == []
