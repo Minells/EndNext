@@ -111,12 +111,10 @@ def review(
                 "name": "endnext-observation.json",
                 "type": "application/json",
             }
-        if format not in {"", "headline", "reader"}:
+        if format not in {"", "reader"}:
             raise InputError("Choose a supported export format.")
         model = load_dashboard(current, before, waived)
         answer = asdict(summarize(model))
-        if format == "headline":
-            return answer
         if format == "reader":
             return {
                 "answer": answer,

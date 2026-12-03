@@ -21,6 +21,7 @@ from endnext.inputs import MAX_BYTES, InputError, Json, JsonObject, decode_json
 from endnext.planner import MAX_CASES
 from endnext.policy import Target
 
+from . import recent
 from .actions import comparable_reference, review, saved_report
 from .example import example
 from .resilience import Resilience
@@ -131,7 +132,7 @@ class Workspace:
 
     def _migrate(self) -> None:
         schema = self.db.execute("PRAGMA user_version").fetchone()[0]
-        if schema not in (0, 1):
+        if schema not in (0, 1, 2):
             raise InputError("This project store requires a newer EndNext version.")
         if schema == 0:
             with self.db:
@@ -144,16 +145,22 @@ class Workspace:
                     PRAGMA user_version = 1;
                     COMMIT;
                 """)
+        if schema < 2:
+            recent.migrate(self.db)
 
     def _recover(self) -> None:
         with self.db:
-            for (run,) in self.db.execute(
-                "SELECT id FROM runs WHERE state IN ('running','cancelling')"
+            for sequence, project, run, payload in self.db.execute(
+                "SELECT rowid, project, id, payload FROM runs WHERE state IN ('running','cancelling')"
             ).fetchall():
-                progress = self.work / run / "progress.json"
+                report = self._read_output(self.work / run / "progress.json")
+                metadata = decode_json(payload.encode(), "run")
+                recent.record(
+                    self.db, sequence, project, run, "interrupted", metadata, report
+                )
                 self.db.execute(
-                    "UPDATE runs SET state='interrupted', evidence=? WHERE id=?",
-                    (progress.read_bytes() if progress.is_file() else None, run),
+                    "UPDATE runs SET state='interrupted', evidence=?, payload=? WHERE id=?",
+                    (report, json.dumps(metadata), run),
                 )
         for child in self.work.iterdir():
             if child.is_dir() and _ID.fullmatch(child.name):
@@ -499,8 +506,8 @@ class Workspace:
             process.kill()
             process.wait()
         with self.lock, self.db:
-            state, payload = self.db.execute(
-                "SELECT state,payload FROM runs WHERE id=?", (run,)
+            sequence, project, state, payload = self.db.execute(
+                "SELECT rowid,project,state,payload FROM runs WHERE id=?", (run,)
             ).fetchone()
             result = decode_json(payload.encode(), "run")
             report = self._read_output(folder / "report.json")
@@ -519,6 +526,7 @@ class Workspace:
             else:
                 state = "complete"
             observation = self._read_output(folder / "observation.json")
+            recent.record(self.db, sequence, project, run, state, result, report)
             self.db.execute(
                 "UPDATE runs SET state=?, payload=?, evidence=?, observation=? WHERE id=?",
                 (state, json.dumps(result), report, observation, run),
@@ -533,7 +541,15 @@ class Workspace:
             return None
         return path.read_bytes()
 
-    def _history(self, identifier: str) -> list[JsonObject]:
+    def _history(
+        self, identifier: str, *, run: str = "", limit: int = 100
+    ) -> list[JsonObject]:
+        fields = "SELECT id,started,state,payload,evidence IS NOT NULL,observation IS NOT NULL FROM runs WHERE project=? "
+        sql, params = (
+            (fields + "AND id=?", (identifier, run))
+            if run
+            else (fields + "ORDER BY rowid DESC LIMIT ?", (identifier, limit))
+        )
         return [
             {
                 "id": run,
@@ -544,11 +560,20 @@ class Workspace:
                 **decode_json(payload.encode(), "run"),
             }
             for run, started, state, payload, has_evidence, has_observation in self.db.execute(
-                "SELECT id,started,state,payload,evidence IS NOT NULL,observation IS NOT NULL "
-                "FROM runs WHERE project=? ORDER BY rowid DESC LIMIT 100",
-                (identifier,),
+                sql, params
             )
         ]
+
+    def _with_requested_run(self, identifier: str, run: str) -> list[JsonObject]:
+        history = self._history(identifier)
+        if run and not any(entry["id"] == run for entry in history):
+            requested = self._history(identifier, run=run)
+            if not requested:
+                raise InputError(
+                    "This saved run is no longer available. Return to projects or open the exported HTML."
+                )
+            history.extend(requested)
+        return history
 
     def _load_run(self, identifier: str, run: str) -> tuple[bytes | None, bytes | None]:
         row = self.db.execute(
@@ -737,13 +762,21 @@ class Workspace:
                 "SELECT payload FROM projects ORDER BY changed DESC, rowid DESC LIMIT 100"
             ):
                 project = decode_json(payload.encode(), "project")
-                history = self._history(string(project, "id"))
+                identifier = string(project, "id")
+                history = self._history(identifier, limit=1)
                 projects.append(
                     {
                         key: project[key]
                         for key in ("id", "title", "origin", "version", "baseline")
                     }
-                    | {"recent": history[0] if history else None}
+                    | {
+                        "recent": history[0] if history else None,
+                        "change": recent.latest(
+                            self.db, identifier, string(history[0], "id")
+                        )
+                        if history
+                        else None,
+                    }
                 )
             return projects
         if path == "/api/connect":
@@ -765,7 +798,7 @@ class Workspace:
                 "project": result,
                 "cases": self._cases(project),
                 "session_profiles": session_profiles,
-                "runs": self._history(identifier),
+                "runs": self._with_requested_run(identifier, string(data, "run")),
             }
         if path.startswith("/api/resilience/"):
             previous = string(data, "run")
@@ -855,7 +888,7 @@ class Workspace:
         if path == "/api/run":
             return self._run(project, contract, data)
         if path == "/api/history":
-            return self._history(identifier)
+            return self._with_requested_run(identifier, string(data, "run"))
         if path == "/api/cancel":
             run = string(data, "run")
             self._load_run(identifier, run)
@@ -893,13 +926,15 @@ class Workspace:
             review(self.work, report, None, "", "text", None)
             with self.db:
                 run = uuid4().hex
+                metadata: JsonObject = {"kind": "import", "scope": "imported report"}
+                recent.record(self.db, 0, identifier, run, "complete", metadata, report)
                 self.db.execute(
                     "INSERT INTO runs VALUES (?, ?, ?, 'complete', ?, ?, NULL)",
                     (
                         run,
                         identifier,
                         stamp(),
-                        '{"kind":"import","scope":"imported report"}',
+                        json.dumps(metadata),
                         report,
                     ),
                 )

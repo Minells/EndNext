@@ -64,6 +64,14 @@ L'artefatto di questa sessione è per macOS su Apple Silicon, con firma ad hoc p
 
 ### Seconda visita
 
+**Recent projects** mostra l'ultima esecuzione e l'ultima variazione registrata.
+**Open change evidence** riapre l'esecuzione che ha rilevato la variazione.
+Una difformità resta **Not rechecked in the latest run** se una successiva
+esecuzione riguarda altri controlli, un altro ambiente o un'altra revisione.
+Un controllo superato nella stessa revisione e nello stesso ambiente può
+risolvere la difformità. La home legge la sintesi salvata con i risultati.
+Al primo avvio, un archivio precedente aggiorna l'indice dalle prove salvate.
+
 1. In **Runs**, aprire l'esecuzione di riferimento e scegliere **Use as
    baseline**. **Run history and baseline** permette di selezionare una
    baseline dallo storico. Dopo una modifica all'API, tornare a **Recent

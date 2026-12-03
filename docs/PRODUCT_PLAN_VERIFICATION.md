@@ -24,3 +24,4 @@ Il gate iniziale pytest ha superato 437 test con coverage combinata del 98,09%.
 | Tappa | Ingresso e prova | Esito |
 | --- | --- | --- |
 | 1. Ricerca del riferimento | Runs propone il primo risultato utilizzabile. `test_reference_search_skips_incompatible_case_identity` esegue tre suite con lo stesso nome di caso, scarta l'operazione intermedia incompatibile, poi conferma il riferimento e verifica quattro controlli confrontabili. | Due prove desktop mirate passate. Mypy strict, sintassi JavaScript e controllo diff passati. |
+| 1. Ultima variazione | Recent projects mantiene l'esecuzione che ha rilevato il problema e la collega da tastiera. `test_recent_retains_failure_until_the_same_check_passes` registra A difforme, B su un'altra operazione e C conforme sul controllo di A. | Desktop e Chromium passati. |

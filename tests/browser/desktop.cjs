@@ -198,6 +198,16 @@ async function flow(engine, service) {
     await visible(page.getByText("new failure", {exact: false}).first());
     await visible(page.getByText("/quantity", {exact: true}).first());
     await visible(page.getByText("The schema expects integer. The observed JSON type is string.", {exact: true}).first());
+    const regressionRoute = new URL(page.url()).hash;
+    await page.getByRole("link", {name: "Projects", exact: true}).click();
+    const recentChange = page.locator(".recent-change");
+    await visible(recentChange.getByText("Failure found", {exact: true}));
+    await visible(recentChange.getByText("/quantity", {exact: true}));
+    const proof = recentChange.getByRole("link", {name: "Open change evidence"});
+    assert.equal(await proof.getAttribute("href"), regressionRoute);
+    await proof.focus();
+    await proof.press("Enter");
+    await visible(page.getByRole("heading", {name: "Case evidence"}));
     await accessibility(page);
     for (const width of [375, 768, 1440]) {
       await page.setViewportSize({width, height: width === 375 ? 800 : 900});

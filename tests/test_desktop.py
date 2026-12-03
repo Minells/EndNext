@@ -385,6 +385,78 @@ def test_reference_search_skips_incompatible_case_identity(desk, demo):
     )
 
 
+def test_recent_retains_failure_until_the_same_check_passes(desk, demo):
+    origin, _ = demo
+    project = desk.dispatch("/api/connect", {"address": origin + "/openapi.json"})
+    call = project_actions(desk, project["id"])
+
+    def run_capture(path, quantity, exit_code):
+        name = path.removeprefix("/")
+        call(
+            "capture",
+            consent=True,
+            document=json.dumps(
+                {
+                    "case": name,
+                    "method": "GET",
+                    "path_template": path,
+                    "status": 200,
+                    "expected_status": 200,
+                    "media_type": "application/json",
+                    "body": {"quantity": quantity},
+                }
+            ),
+        )
+        run = call("run", kind="suite", cases=[name])
+        assert finish(call, run)["exit_code"] == exit_code
+        return run["id"]
+
+    def home():
+        return desk.dispatch("/api/projects", {})[0]
+
+    run_capture("/ready", 1, 0)
+    assert home()["change"] is None
+    failure = run_capture("/ready", "broken", 1)
+    change = home()["change"]
+    assert (
+        change["run"],
+        change["field"],
+        change["verdict"],
+        change["unverified"],
+    ) == (
+        failure,
+        "/quantity",
+        "FAIL",
+        False,
+    )
+    different = run_capture("/dependency", 2, 0)
+    assert home()["recent"]["id"] == different
+    assert home()["change"] == {**change, "unverified": True}
+    assert call("review", run=home()["change"]["run"])["answer"]["outcome"] == "FAIL"
+    resolved = run_capture("/ready", 3, 0)
+    change = home()["change"]
+    assert (
+        change["run"],
+        change["field"],
+        change["verdict"],
+        change["unverified"],
+    ) == (
+        resolved,
+        "/quantity",
+        "PASS",
+        False,
+    )
+
+    with desk.db:
+        desk.db.execute("DROP TABLE recent_findings")
+        desk.db.execute("PRAGMA user_version=1")
+    reopened = Workspace(desk.root)
+    try:
+        assert reopened.dispatch("/api/projects", {})[0]["change"] == change
+    finally:
+        reopened.close()
+
+
 def test_resilience_editor_seed_measurement_assessment_correlation(desk, demo):
     origin, observations = demo
     project = desk.dispatch("/api/connect", {"address": origin + "/openapi.json"})

@@ -193,23 +193,29 @@ async function home(epoch) {
         location.hash = "report";
       }
     }}, fileFieldNode));
-  const recentRows = [];
   const recent = projects.length ? node("section", {class: "projects", "aria-labelledby": "recent-title"},
     node("h2", {id: "recent-title"}, "Recent projects"),
     projects.map(item => {
       const run = item.recent;
-      const title = node("strong", {class: "recent-answer"});
-      if (run?.has_evidence) recentRows.push({project: item.id, run: run.id, title});
+      const change = item.change;
+      const changeLabel = {FAIL: "Failure found", WARN: "Warning found", PASS: "Check now passes"};
       return node("article", {class: "project-row"},
         node("div", {}, node("h3", {}, node("a", {href: `#${item.id}/0`}, item.title)), item.origin ? code(item.origin) : "Offline project"),
-        run ? node("div", {class: "recent-run"}, title,
-          hint(`${caption(run.state)} · ${run.scope} · ${runDate.format(new Date(run.started))}`),
-          item.baseline ? hint(`Reference · ${item.baseline.slice(-6)}`) : null,
-          button("Latest run", () => go(item.id, "Runs", run.id)),
-          run.kind !== "import" ? button("Run again", () => {
-            state.repeat = run;
-            go(item.id);
-          }) : null) : null);
+        run ? node("div", {class: "recent-history"},
+          node("div", {class: "recent-run"},
+            run.headline ? node("strong", {}, run.headline) : null,
+            hint(`${caption(run.state)} · ${run.scope} · ${runDate.format(new Date(run.started))}`),
+            button("Latest run", () => go(item.id, "Runs", run.id)),
+            run.kind !== "import" ? button("Run again", () => {
+              state.repeat = run;
+              go(item.id);
+            }) : null),
+          change ? node("div", {class: "recent-change"},
+            node("p", {}, node("strong", {}, changeLabel[change.verdict]), " · ", code(change.operation),
+              change.field ? [" · ", code(change.field)] : null),
+            change.unverified ? hint("Not rechecked in the latest run.") : null,
+            node("p", {}, node("a", {href: `#${item.id}/1/${change.run}`}, "Open change evidence"), " · ",
+              node("time", {datetime: change.started}, runDate.format(new Date(change.started))))) : null) : null);
     })) : null;
   if (epoch !== pageEpoch) return;
   view.replaceChildren(node("div", {class: "home"}, recent, node("section", {class: "connect", "aria-labelledby": "connect-title"},
@@ -217,22 +223,6 @@ async function home(epoch) {
     node("div", {class: "example-start"}, node("a", {href: "#example/regression"}, "Try an offline example"),
       hint("See what changed in a sample response. No setup required."))
   )));
-  // Read summaries one at a time and only for visible projects.
-  let queue = Promise.resolve();
-  const observer = new IntersectionObserver(entries => {
-    for (const entry of entries) {
-      if (!entry.isIntersecting) continue;
-      observer.unobserve(entry.target);
-      const row = recentRows.find(item => item.title === entry.target);
-      queue = queue.then(async () => {
-        if (!row.title.isConnected) return;
-        const answer = await api("review", {project: row.project, run: row.run, format: "headline"});
-        row.title.textContent = answer.title;
-      }).catch(() => { row.title.textContent = "Open the saved run to review its evidence."; });
-    }
-  });
-  recentRows.forEach(row => observer.observe(row.title));
-  state.stopRecent = () => observer.disconnect();
 }
 
 function answerPanel(answer, {scope = answer.scope, metadata = "", actions = []} = {}) {
@@ -1107,7 +1097,7 @@ function render() {
 async function refreshRuns() {
   if (!state.project) return;
   const identifier = state.project.id;
-  const runs = await projectApi("history");
+  const runs = await projectApi("history", {run: state.run});
   if (state.project?.id !== identifier) return;
   const previous = state.runs.find(run => run.id === state.run);
   state.runs = runs;
@@ -1125,8 +1115,6 @@ async function loadPage(focus = false) {
   const epoch = ++pageEpoch;
   clearTimeout(poll);
   const [id, tab, run] = location.hash.slice(1).split("/");
-  state.stopRecent?.();
-  state.stopRecent = null;
   if (id === "example" || id === "report") {
     state.project = null;
     if (id === "report" && !state.openReport) { location.replace("#"); return; }
@@ -1145,7 +1133,7 @@ async function loadPage(focus = false) {
     if (focus && epoch === pageEpoch) focusHeading();
     return;
   }
-  const data = await api("project", {project: id});
+  const data = await api("project", {project: id, run});
   if (epoch !== pageEpoch) return;
   if (state.project?.id !== id) {
     state.operation = data.project.operations[0]?.key ?? "";
