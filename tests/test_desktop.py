@@ -684,6 +684,41 @@ def test_resilience_editor_seed_measurement_assessment_correlation(desk, demo):
     with socket.socket() as client:
         assert client.connect_ex(("127.0.0.1", port)) != 0
 
+    failed_scenario = proxy.replace('outcome = "forward"', "outcome = 503")
+    call(
+        "resilience/proxy-start",
+        scenario=failed_scenario,
+        upstream=origin,
+        authorized=True,
+    )
+    event = until(ready)
+    observations["proxy"] = event["origin"]
+    _, failed = live(call, [case], use_proxy=True)
+    assert finish(call, failed)["exit_code"] == 1
+    call("resilience/proxy-link", run=failed["id"])
+    until(lambda: not call("resilience/proxy-status")["running"])
+    result = call("resilience/assess", scenario=failed_scenario, run=failed["id"])
+    assert json.loads(result["text"])["final_status"] == 503
+    assert json.loads(result["text"])["counts"]["FAIL"]
+
+    call("resilience/proxy-start", scenario=proxy, upstream=origin, authorized=True)
+    event = until(ready)
+    slow = next(
+        name
+        for name, value in call("project")["cases"].items()
+        if value["operation"] == "GET /slow"
+    )
+    _, interrupted = live(call, [slow], use_proxy=True)
+    until(lambda: "/slow" in observations["requests"])
+    assert call("cancel", run=interrupted["id"]) == {"cancelled": True}
+    call("resilience/proxy-stop")
+    assert finish(call, interrupted)["state"] == "cancelled"
+    with socket.socket() as client:
+        assert (
+            client.connect_ex(("127.0.0.1", int(event["origin"].rsplit(":", 1)[1])))
+            != 0
+        )
+
 
 def test_discovery_prefixed_docs_refresh_offline_import_and_v1(desk):
     contract = json.loads((EXAMPLES / "items.openapi.json").read_text())

@@ -20,6 +20,7 @@ from uuid import uuid4
 from endnext.inputs import MAX_BYTES, InputError, Json, JsonObject, decode_json
 from endnext.planner import MAX_CASES
 from endnext.policy import Target
+from endnext.resilience_evidence import ProxyReference
 
 from . import recent
 from .actions import comparable_reference, review, saved_report
@@ -448,11 +449,13 @@ class Workspace:
                 is not None
             }
             trace = string(data, "trace")
+            proxy_run = ""
             if data.get("use_proxy") is True:
                 proxy = self.resilience.proxies.get(identifier)
                 if proxy is None or proxy.process.poll() is not None:
                     raise InputError("Start a live proxy before linking this scan.")
                 trace = proxy.trace()
+                proxy_run = ProxyReference.load(proxy.path / "trace.jsonl").run_id
             if trace:
                 if len(trace.encode()) > MAX_BYTES:
                     raise InputError("The trace exceeds 1 MiB.")
@@ -470,6 +473,8 @@ class Workspace:
                 "prefix": project["prefix"],
                 "budget": config["request_budget"],
             }
+            if proxy_run:
+                scope["proxy_run"] = proxy_run
             with self.db:
                 self.db.execute(
                     "INSERT INTO runs VALUES (?, ?, ?, 'running', ?, NULL, NULL)",

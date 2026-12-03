@@ -142,12 +142,14 @@ stringa nel campo `/quantity`. Riaprire l'app e ripetere la verifica.
   il formato in **Export resilience evidence**.
 - Per la misura reale, autorizzare l'upstream e usare **Start proxy**. La
   porta viene assegnata automaticamente. **Advanced** consente di sceglierla.
-  Usare l'indirizzo mostrato come URL della dipendenza del client. In
-  **Operations**, rivedere un singolo caso live e selezionare **Associate this
-  request with the running resilience proxy**. Tornare a **Resilience**,
-  collegare la misura proposta da **Measurement from a run**, quindi usare
+  Usare l'indirizzo mostrato come URL della dipendenza del client. Nella stessa
+  schermata scegliere **Client request**, usare **Review client request** e
+  confermare il GET prima di **Measure client request**. La destinazione
+  autorizzata del proxy resta visibile durante la misura. Si può cambiare
+  scheda e tornare. Collegare la misura proposta da **Measurement from a run**, quindi usare
   **Assess client** e **Correlate**. Per caricare artefatti esterni aprire
-  **Import existing evidence**. **Stop proxy** arresta una misura in corso.
+  **Import existing evidence**. **Cancel measurement** annulla la richiesta
+  in corso e arresta il proxy. **Stop proxy** rilascia direttamente la porta.
   L'indirizzo del proxy resta visibile al ritorno finché il proxy è attivo.
 
 ## Costruzione e collaudo locale

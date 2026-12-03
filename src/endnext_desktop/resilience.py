@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from endnext.inputs import MAX_BYTES, InputError, Json, JsonObject, decode_json
+from endnext.policy import Target
 from endnext.resilience_evidence import ClientObservation, ProxyReference
 from endnext.resilience_scenario import Scenario, materialize_scenario
 
@@ -22,6 +23,7 @@ class Proxy:
     project: str
     process: subprocess.Popen[bytes]
     folder: tempfile.TemporaryDirectory[str]
+    upstream: str
 
     @property
     def path(self) -> Path:
@@ -58,7 +60,12 @@ class Proxy:
                 .strip()
                 or "The proxy could not start."
             )
-        return {"running": state is None, "events": events}
+        return {
+            "running": state is None,
+            "events": events,
+            "upstream": self.upstream,
+            "linked": (self.path / "client.json").is_file(),
+        }
 
 
 def scenario_document(data: JsonObject) -> str:
@@ -207,6 +214,15 @@ class Resilience:
                 raise InputError("Two local proxies are already running.")
             if data.get("authorized") is not True:
                 raise InputError("Confirm authorization for the upstream dependency.")
+            upstream = str(
+                Target.load(
+                    {
+                        "origin": text("upstream"),
+                        "path_prefix": "/dependency",
+                        "authorized": True,
+                    }
+                ).origin
+            )
             port = data.get("port", 0)
             if type(port) is not int or not 0 <= port <= 65535:
                 raise InputError("Choose a port from 0 to 65535.")
@@ -221,7 +237,7 @@ class Resilience:
                         "resilience-proxy",
                         "scenario.toml",
                         "--upstream",
-                        text("upstream"),
+                        upstream,
                         "--authorized",
                         "--port",
                         str(port),
@@ -235,7 +251,7 @@ class Resilience:
                 raise
             if proxy is not None:
                 proxy.folder.cleanup()
-            self.proxies[project] = Proxy(project, process, folder)
+            self.proxies[project] = Proxy(project, process, folder, upstream)
             return {"running": True, "events": []}
 
         with tempfile.TemporaryDirectory(dir=self.work) as temp:
