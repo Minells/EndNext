@@ -7,6 +7,7 @@ from html import escape
 from importlib.resources import files
 from typing import Literal
 
+from .answer import summarize
 from .coverage import Coverage
 from .dashboard import ChangeEvidence, Comparison, Dashboard, Evidence
 from .evidence import VERDICTS, Operation
@@ -407,6 +408,7 @@ def _comparison(model: Comparison, current: SavedReport) -> str:
 
 
 def render_dashboard(model: Dashboard) -> str:
+    answer = summarize(model)
     style = _ASSETS.joinpath("tokens.css").read_text(encoding="utf-8")
     style += _ASSETS.joinpath("dashboard.css").read_text(encoding="utf-8")
     script = _ASSETS.joinpath("dashboard.js").read_text(encoding="utf-8")
@@ -445,6 +447,11 @@ def render_dashboard(model: Dashboard) -> str:
       <a href="#results" data-view-link>Results</a>{compare_link}
     </nav>
   </div>
+  <section class="answer" aria-label="Verification summary">
+    <h2>{_text(answer.title)}</h2>
+    <p>{_text(answer.context)}</p><p>{_text(answer.scope)} {_text(answer.limits)}</p>
+    <p>{_text(answer.next_step)}</p>
+  </section>
   {comparison}
   {_results(model)}
 </main>

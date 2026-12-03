@@ -100,6 +100,46 @@ async function captureMatrix(page, engine, label) {
   await page.emulateMedia({colorScheme: theme, reducedMotion: "no-preference"});
 }
 
+async function verifyGuidedHome(page) {
+  const started = performance.now();
+  await page.getByRole("link", {name: "Try an offline example"}).click();
+  const summary = page.getByRole("region", {name: "Verification summary"});
+  await visible(summary.getByRole("heading", {name: /New failure.*quantity.*text.*whole number/}));
+  console.log(`Offline example opened in ${Math.round(performance.now() - started)} ms`);
+  await page.getByRole("link", {name: "Known problem"}).click();
+  await visible(summary.getByRole("heading", {name: /Existing failure/}));
+  await page.getByRole("link", {name: "Partial response"}).click();
+  await visible(summary.getByRole("heading", {name: /need evidence/}));
+  await visible(summary.getByText(/Inconclusive checks: 1/));
+  await page.getByRole("link", {name: "Back to projects"}).click();
+  await page.getByText("Open a saved result", {exact: true}).click();
+  const file = page.getByLabel("EndNext evidence JSON");
+  const upload = data => file.setInputFiles({name: "saved.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(data))});
+  await upload({schema_version: "invalid"});
+  await page.getByRole("button", {name: "Read result"}).click();
+  await visible(page.getByText("Unsupported EndNext report schema version."));
+  await upload({schema_version: "1", case: "saved", operation: {method: "GET", path_template: "/item"},
+    source: "imported_fixture", rule: "response.body.schema", verdict: "FAIL", reason: "Wrong type",
+    observed_type: "string", expectation: "integer", field: "/quantity", raw_body: "PRIVATE_BODY"});
+  await page.getByRole("button", {name: "Read result"}).click();
+  await visible(summary.getByRole("heading", {name: /^Failed check.*quantity/}));
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {configurable: true, value: undefined}));
+  await summary.getByRole("button", {name: "Copy summary"}).click();
+  const manual = summary.getByLabel("Summary to copy");
+  assert.match(await manual.inputValue(), /saved response/);
+  assert.doesNotMatch(await manual.inputValue(), /PRIVATE_BODY/);
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {configurable: true,
+    value: {writeText: async text => { window.copiedSummary = text; }}}));
+  await summary.getByRole("button", {name: "Copy summary"}).click();
+  await visible(summary.getByText("Summary copied.", {exact: true}));
+  assert.match(await page.evaluate(() => window.copiedSummary), /Contract coverage is unavailable/);
+  await page.evaluate(() => { delete navigator.clipboard; });
+  await accessibility(page);
+  await page.getByRole("link", {name: "Back to projects"}).click();
+  await visible(page.getByRole("heading", {name: "Connect an API"}));
+  assert.equal(await page.locator(".project-row").count(), 0);
+}
+
 async function flow(engine, service) {
   fs.rmSync(regression, {force: true});
   const data = path.join(scratch, engine.name());
@@ -115,12 +155,18 @@ async function flow(engine, service) {
     await visible(page.getByRole("heading", {name: "Connect an API"}));
     await accessibility(page);
     await page.screenshot({path: path.join(shots, `${engine.name()}-home.png`)});
+    await verifyGuidedHome(page);
     await verifyConnectionRecovery(page, service);
     await connect(page, service + "/docs");
     await visible(page.getByRole("heading", {name: "Items", exact: true, level: 1}));
     const hash = new URL(page.url()).hash;
     const operations = page.getByRole("navigation", {name: "Project"}).getByRole("link", {name: "Operations"});
     await visible(page.getByText("4 of 4 operations", {exact: true}));
+    await visible(page.getByText("Ready to check GET /items.", {exact: true}));
+    await visible(page.getByRole("button", {name: "Set item ID for GET /items/{id}"}));
+    await page.getByRole("button", {name: "Review ready cases"}).click();
+    await visible(page.getByText("1 selected case is outside this ready-only run."));
+    assert.equal(await page.getByRole("checkbox", {name: /I authorize/}).isChecked(), false);
     await verifyOperationFilter(page);
     await verifyBudget(page);
     await verifyCredential(page);
@@ -139,6 +185,9 @@ async function flow(engine, service) {
     await runLive(page);
     await page.getByText("Run details", {exact: true}).click();
     await visible(page.getByText("2 sent · 2/20 attempts"));
+    await page.getByRole("button", {name: "Use previous result as reference"}).click();
+    await visible(page.getByText(/4 comparable checks/).first());
+    await page.waitForFunction(() => document.activeElement === document.querySelector(".answer-panel h2"));
     await page.getByRole("button", {name: "Use as baseline"}).click();
     await visible(page.getByText("8 comparable checks", {exact: false}));
     await stop(desktop.proc);
@@ -158,7 +207,7 @@ async function flow(engine, service) {
       await page.evaluate(() => window.scrollTo(0, 0));
       await page.screenshot({path: path.join(shots, `${engine.name()}-regression-${width}.png`)});
       if (width !== 768) {
-        const field = await page.getByRole("article", {name: "First new failure"}).getByText("/quantity", {exact: true}).boundingBox();
+        const field = await page.getByRole("region", {name: "Verification summary"}).getByRole("heading", {name: /New failure.*\/quantity.*text.*whole number/}).boundingBox();
         assert.ok(field && field.y + field.height < (width === 375 ? 800 : 900), `regression field visible at ${width}px: ${JSON.stringify(field)}`);
       }
       if (width === 375) await accessibility(page);
@@ -386,7 +435,7 @@ async function verifyPostCapture(page) {
   await page.getByRole("button", {name: "Check attached response"}).click();
   await visible(page.getByRole("heading", {name: "Case evidence"}));
   await visible(page.getByText("PASS 4", {exact: true}));
-  await visible(page.getByText("single case", {exact: true}));
+  await visible(page.getByRole("region", {name: "Verification summary"}).getByText(/single case/));
 }
 
 async function verifyOfflineAndResilience(page, url, engine) {

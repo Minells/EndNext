@@ -154,7 +154,7 @@ function focusHeading(selector = "#view h1") {
   target.focus();
 }
 
-async function home() {
+async function home(epoch) {
   const projects = await api("projects");
   const [addressField, address] = field("Local service URL", "input", {type: "url", required: true, placeholder: "http://127.0.0.1:8000", autocomplete: "off", spellcheck: "false"});
   fieldHint(addressField, address, "Enter the service root, Swagger docs URL, or OpenAPI schema URL.");
@@ -182,20 +182,94 @@ async function home() {
       }));
       if (project) go(project.id);
     }}, uploadField));
+  const [fileFieldNode, reportFile] = fileField("EndNext evidence JSON", ".json");
+  reportFile.required = true;
+  const reports = node("details", {class: "details"}, node("summary", {}, "Open a saved result"),
+    form({label: "Read result", pending: "Reading the report…", async run() {
+      const file = reportFile.files[0];
+      const result = await inField(reportFile, async () => api("read-report", {document: await read(file)}));
+      if (result && reportFile.isConnected) {
+        state.openReport = {result, title: file.name};
+        location.hash = "report";
+      }
+    }}, fileFieldNode));
+  const recentRows = [];
   const recent = projects.length ? node("section", {class: "projects", "aria-labelledby": "recent-title"},
     node("h2", {id: "recent-title"}, "Recent projects"),
-    projects.map(item => node("article", {class: "project-row"},
-      node("div", {}, node("h3", {}, node("a", {href: `#${item.id}/0`}, item.title)), item.origin ? code(item.origin) : "Offline project"),
-      item.recent ? node("div", {class: "recent-run"}, hint(`${item.recent.state} · ${item.recent.scope}`),
-        button("Run again", () => {
-          state.repeat = item.recent;
-          go(item.id);
-        }), button("Latest run", () => go(item.id, "Runs", item.recent.id))) : null
-    ))
-  ) : null;
+    projects.map(item => {
+      const run = item.recent;
+      const title = node("strong", {class: "recent-answer"});
+      if (run?.has_evidence) recentRows.push({project: item.id, run: run.id, title});
+      return node("article", {class: "project-row"},
+        node("div", {}, node("h3", {}, node("a", {href: `#${item.id}/0`}, item.title)), item.origin ? code(item.origin) : "Offline project"),
+        run ? node("div", {class: "recent-run"}, title,
+          hint(`${caption(run.state)} · ${run.scope} · ${runDate.format(new Date(run.started))}`),
+          item.baseline ? hint(`Reference · ${item.baseline.slice(-6)}`) : null,
+          button("Latest run", () => go(item.id, "Runs", run.id)),
+          run.kind !== "import" ? button("Run again", () => {
+            state.repeat = run;
+            go(item.id);
+          }) : null) : null);
+    })) : null;
+  if (epoch !== pageEpoch) return;
   view.replaceChildren(node("div", {class: "home"}, recent, node("section", {class: "connect", "aria-labelledby": "connect-title"},
-    node("h1", {id: "connect-title"}, "Connect an API"), connect, alternate, offline
+    node("h1", {id: "connect-title"}, "Connect an API"), connect, alternate, offline, reports,
+    node("div", {class: "example-start"}, node("a", {href: "#example/regression"}, "Try an offline example"),
+      hint("See what changed in a sample response. No setup required."))
   )));
+  // Read summaries one at a time and only for visible projects.
+  let queue = Promise.resolve();
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      observer.unobserve(entry.target);
+      const row = recentRows.find(item => item.title === entry.target);
+      queue = queue.then(async () => {
+        if (!row.title.isConnected) return;
+        const answer = await api("review", {project: row.project, run: row.run, format: "headline"});
+        row.title.textContent = answer.title;
+      }).catch(() => { row.title.textContent = "Open the saved run to review its evidence."; });
+    }
+  });
+  recentRows.forEach(row => observer.observe(row.title));
+  state.stopRecent = () => observer.disconnect();
+}
+
+function answerPanel(answer, {scope = answer.scope, metadata = "", actions = []} = {}) {
+  const text = [answer.title, answer.context, scope, answer.limits, metadata, answer.next_step].filter(Boolean).join("\n");
+  const status = node("span", {role: "status"});
+  const manual = node("div");
+  const copy = button("Copy summary", async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      manual.replaceChildren();
+      status.textContent = "Summary copied.";
+    } catch {
+      const [container, control] = field("Summary to copy", "textarea", {readonly: true, rows: 5});
+      control.value = text;
+      manual.replaceChildren(container);
+      control.focus();
+      control.select();
+      status.textContent = "Select and copy the summary.";
+    }
+  });
+  return node("section", {class: "answer-panel", "aria-label": "Verification summary", "data-outcome": answer.outcome},
+    heading(answer.title), answer.context ? hint(answer.context) : null,
+    node("p", {}, scope, answer.limits ? " " + answer.limits : ""),
+    metadata ? hint(metadata) : null, node("p", {}, answer.next_step),
+    node("div", {class: "case-actions"}, actions, copy, status), manual);
+}
+
+function readOnlyResult(result, title, scenario) {
+  const scenarios = [["regression", "New problem"], ["existing", "Known problem"], ["incomplete", "Partial response"]];
+  view.replaceChildren(node("div", {class: "reader"},
+    node("a", {href: "#"}, "Back to projects"), heading(title, "h1"),
+    scenario ? node("nav", {"aria-label": "Example outcomes", class: "tabs"}, scenarios.map(([key, label]) =>
+      node("a", {href: "#example/" + key, "aria-current": key === scenario ? "page" : null}, label))) : null,
+    answerPanel(result.answer, {metadata: scenario ? "Offline example · compared with a sample reference" : "Opened from a saved report"}),
+    heading("Case evidence"), result.cases.map(item =>
+      node("details", {class: "evidence-case"}, node("summary", {}, pathLabel(item.operation), " · ", item.name),
+        item.assertions.map(assertion => assertionRow(assertion, item.source))))));
 }
 
 function activeRun() {
@@ -245,7 +319,9 @@ function renderOperations() {
   const detail = node("div", {class: "operation-detail"});
   const display = node("div", {id: "plan-display", tabindex: "-1"});
   const summary = node("p", {class: "plan-summary", role: "status"});
+  const recommendation = node("div", {class: "ready-guide", role: "status"});
   const operations = state.project.operations;
+  const operationsByKey = new Map(operations.map(item => [item.key, item]));
   let visible = [];
   let selectionVersion = 0;
   let summaryTimer;
@@ -326,7 +402,7 @@ function renderOperations() {
           heading("Cases", "h3"),
           !cases.length ? hint("No cases configured for this operation.") : null,
           cases.map(entry => {
-            const [select] = checkbox(`Select ${entry.name}`, {checked: state.selected.has(entry.name), onchange: event => {
+            const [select] = checkbox(`Select ${caseLabel(entry.name, entry.operation)}`, {checked: state.selected.has(entry.name), onchange: event => {
               if (event.currentTarget.checked) state.selected.add(entry.name);
               else state.selected.delete(entry.name);
               updateSelection();
@@ -374,18 +450,57 @@ function renderOperations() {
     clearTimeout(summaryTimer);
     planRequests.delete(display);
     display.replaceChildren();
+    recommendation.replaceChildren();
+    (reviewLive ?? reviewOffline).classList.add("primary");
     const names = planCases(mode, [...state.selected]);
     const selected = `${state.selected.size} selected`;
     const budget = `budget ${mode === "scan" ? state.project.budget : "offline"}`;
     if (reviewLive) reviewLive.disabled = !state.selected.size;
     reviewOffline.disabled = !planCases("suite", [...state.selected]).length;
     summary.textContent = `${selected} · ${names.length ? "checking planned requests…" : "0 requests"} · ${budget}`;
-    if (!names.length) return;
+    if (!names.length) {
+      recommendation.textContent = mode === "suite" && !Object.keys(state.cases).length ?
+        "Your contract is ready. Choose an operation and attach a response to check it." : "Select a case to review.";
+      return;
+    }
     summaryTimer = setTimeout(async () => {
       if (!summary.isConnected || version !== selectionVersion) return;
       try {
         const plan = await projectApi("plan", {kind: mode, cases: names, summary: true});
         if (summary.isConnected && version === selectionVersion) {
+          const planned = plan.operations.flatMap(op => op.cases.map(item => {
+            const key = operationKey(op.operation);
+            const operation = operationsByKey.get(key);
+            const entry = state.cases[item.name];
+            const need = prerequisite(entry, operation);
+            return {key, entry, operation, need, reason: item.reason, ready: item.state === "PLANNED" && need.ready};
+          }));
+          const ready = planned.filter(item => item.ready);
+          const pending = planned.find(item => !item.ready);
+          const line = ready.length === 1 ? `Ready to check ${ready[0].key}.` :
+            ready.length ? `${ready.length} cases are ready to check.` : "No selected cases are ready.";
+          recommendation.replaceChildren(node("strong", {}, line));
+          if (ready.length && pending) {
+            const names = ready.map(item => item.entry.name);
+            recommendation.append(button("Review ready cases", event => preparePlan(mode, display, event.currentTarget,
+              names, () => version === selectionVersion, planned.length - names.length), {class: "primary"}));
+            (reviewLive ?? reviewOffline).classList.remove("primary");
+          }
+          if (pending) {
+            const {key, entry, operation, need, reason} = pending;
+            const fix = button(need.action + " for " + key, event => {
+              if (need.credential && (entry.auth_profile || !state.project.profiles.length)) {
+                openProfiles(entry.auth_profile);
+                return;
+              }
+              search.value = "";
+              state.filter = "";
+              state.operation = key;
+              showList();
+              edit(operation, entry, event.currentTarget);
+            }, {"data-action": entry.name});
+            recommendation.append(need.ready ? hint(`${key} · ${caption(reason)}`) : node("div", {}, fix));
+          }
           summary.textContent = `${selected} · ${plan.requests_planned} planned request${plan.requests_planned === 1 ? "" : "s"} · ${budget}`;
         }
       } catch (error) {
@@ -402,7 +517,7 @@ function renderOperations() {
   const reviewLive = mode === "scan" ? button("Review live run", event => reviewSelection("scan", event), {class: "primary"}) : null;
   const reviewOffline = button("Review offline suite", event => reviewSelection("suite", event), {class: mode === "suite" ? "primary" : null});
   const runBar = node("div", {class: "run-bar"},
-    node("div", {}, node("strong", {}, "Execution environment"), node("div", {}, code(state.project.origin ? state.project.origin + state.project.prefix : "Offline fixtures")), summary),
+    node("div", {}, recommendation, node("div", {}, code(state.project.origin ? state.project.origin + state.project.prefix : "Offline fixtures")), summary),
     reviewLive, reviewOffline,
     activeRun() ? button("View active run", () => go(state.project.id, "Runs", activeRun().id)) : null);
   if (state.project.review_digest) runBar.prepend(hint("The contract changed. Review saved cases in this revision before running."));
@@ -422,11 +537,15 @@ function renderOperations() {
     node("div", {class: "workbench"}, node("aside", {class: "inventory", "aria-label": "Operation inventory"}, searchField, count, list), detail));
 }
 
+function caseLabel(name, operation) {
+  return /^live-[0-9a-f]{16}$/.test(name) ? `Check ${operation}` : name;
+}
+
 function planCases(kind, names) {
   return kind === "suite" ? names.filter(name => state.cases[name]?.source === "fixture") : names;
 }
 
-async function preparePlan(kind, display, control, names = [...state.selected], isCurrent = () => true) {
+async function preparePlan(kind, display, control, names = [...state.selected], isCurrent = () => true, excluded = 0) {
   const request = Symbol();
   planRequests.set(display, request);
   const current = () => display.isConnected && planRequests.get(display) === request && isCurrent();
@@ -447,6 +566,7 @@ async function preparePlan(kind, display, control, names = [...state.selected], 
       const run = await projectApi("run", {kind, cases: requested, authorized: kind === "scan" && approved.checked, use_proxy: useProxy.checked, ticket: plan.ticket});
       go(state.project.id, "Runs", run.id);
     }},
+    excluded ? hint(`${excluded} selected case${excluded === 1 ? " is" : "s are"} outside this ready-only run.`) : null,
     hint(`${plan.cases_planned} planned · ${plan.cases_skipped} skipped · ${plan.requests_planned}/${plan.request_budget} requests`),
     kind === "scan" ? authorization : null,
     proxy?.running && proxy.events.some(event => event.event === "ready") ? proxyField : null,
@@ -454,7 +574,7 @@ async function preparePlan(kind, display, control, names = [...state.selected], 
       const configured = state.cases[item.name];
       const request = configured.source === "http" ? entry.operation.path_template.replace(/\{([^{}]+)\}/g, (_, name) => configured.path_parameters?.[name] ?? `{${name}}`) : "";
       const query = new URLSearchParams(configured.query_parameters || {}).toString();
-      return node("li", {}, pathLabel(entry.operation), " · ", code(item.name), " · ", item.reason ? caption(item.reason) : item.state,
+      return node("li", {}, pathLabel(entry.operation), " · ", caseLabel(item.name, operationKey(entry.operation)), " · ", item.reason ? caption(item.reason) : item.state,
         configured.expected_status ? node("div", {}, `Expected HTTP ${configured.expected_status}`) : null,
         configured.auth_profile ? node("div", {}, `Profile ${configured.auth_profile} expects ${configured.expected_access}`) : null,
         item.candidate_rules.length ? node("details", {}, node("summary", {}, "Candidate checks"),
@@ -712,7 +832,7 @@ function reviewCase(item, result) {
   const raw = result.casesByName.get(item.name);
   const problem = raw?.reason && ["SKIPPED", "ERROR", "INCONCLUSIVE"].includes(raw.state);
   return node("details", {class: "evidence-case"},
-    node("summary", {}, pathLabel(item.operation), " · ", code(item.name), raw?.state ? ` · ${raw.state}` : "",
+    node("summary", {}, pathLabel(item.operation), " · ", caseLabel(item.name, operationKey(item.operation)), raw?.state ? ` · ${raw.state}` : "",
       problem ? ` · ${caption(raw.reason)}` : ""),
     hint(caption(item.source) + (raw?.reason ? ` · ${caption(raw.reason)}` : "")),
     node("div", {class: "case-actions"}, openOperation(item.operation), runCase(item.name)),
@@ -726,14 +846,14 @@ function findingsFor(run, target, comparison, comparisonStatus) {
   const lead = changes.find(entry => entry.change.kind === "new_failure");
   const remaining = changes.filter(entry => entry !== lead);
   const counts = Object.entries(diff.counts).filter(([, count]) => count > 0);
-  function finding(entry, primary = false) {
+  function finding(entry) {
     const {change} = entry;
     const evidence = entry.current ?? entry.baseline;
     const fingerprint = change.current?.fingerprint;
     return [
       change.exception ? hint(`Exception ${change.exception.status} until ${change.exception.expires_on}. ${change.exception.reason}`) : null,
       evidence ? assertionRow(evidence.assertion, evidence.case.source) : hint(`No assertion details were saved for ${change.check.rule}.`),
-      node("div", {class: "case-actions"}, runCase(change.check.case, {class: primary ? "primary" : null}), openOperation(change.check)),
+      node("div", {class: "case-actions"}, runCase(change.check.case), openOperation(change.check)),
       fingerprint && change.current?.verdict === "FAIL" ? exceptionEditor(fingerprint, run, target) : null
     ];
   }
@@ -747,7 +867,7 @@ function findingsFor(run, target, comparison, comparisonStatus) {
     counts.length ? hint(counts.map(([kind, count]) => `${count} ${caption(kind)}${count !== 1 && kind !== "unverified" ? "s" : ""}`).join(" · ")) :
       diff.compared_checks ? hint("No changes across the comparable checks.") : null,
     lead ? node("article", {class: "lead-finding", "aria-label": "First new failure"},
-      node("h4", {}, "New failure", " · ", pathLabel(lead.change.check)), finding(lead, true)) : null,
+      node("h4", {}, "New failure", " · ", pathLabel(lead.change.check)), finding(lead)) : null,
     remaining.length ? node("details", {class: "details"}, node("summary", {}, `${remaining.length} ${lead ? "other " : ""}findings`),
       remaining.map(entry => node("details", {class: "change"},
         node("summary", {}, caption(entry.change.kind), " · ", pathLabel(entry.change.check),
@@ -807,8 +927,14 @@ async function loadReview(run, target) {
       heading("Observed outcomes", "h3"),
       totals.some(([, count]) => count) ? verdicts(totals.filter(([, count]) => count)) : hint("No assertions recorded."));
     const findings = findingsFor(run, target, comparison, result.comparison_status);
-    replace(target, operationCoverage, comparison ? [findings, execution] : [execution, findings],
-      node("div", {id: "single-plan", tabindex: "-1"}),
+    const reference = state.runs.find(entry => entry.id === state.project.baseline);
+    const metadata = [run.kind === "import" ? "Imported" : caption(run.state), run.scope, runDate.format(new Date(run.started)),
+      reference ? "Reference · " + runLabel(reference) : state.project.baseline ? "Reference · " + state.project.baseline.slice(-6) : ""].filter(Boolean).join(" · ");
+    const scopeText = run.kind === "scan" && raw.schema_version !== "1" ?
+      `Checks ran on ${checkedOperations} of ${projectOperations} current project operations.` : result.answer.scope;
+    const rerun = result.answer.case && run.kind !== "import" ? runCase(result.answer.case, {class: "primary"}) : null;
+    replace(target, answerPanel(result.answer, {scope: scopeText, metadata, actions: [rerun]}),
+      node("div", {id: "single-plan", tabindex: "-1"}), findings, operationCoverage, execution,
       node("section", {}, heading("Case evidence", "h3"), filterField, items),
       node("details", {class: "details"}, node("summary", {}, "Run details"),
         node("dl", {class: "metadata"}, node("dt", {}, "Exact start time"), node("dd", {}, code(run.started)),
@@ -821,6 +947,9 @@ async function loadReview(run, target) {
         form({label: "Download export", async run() {
           download(await projectApi("export", {run: state.run, format: exportType.value}));
         }}, exportField)));
+    if (document.activeElement === target.parentElement) {
+      focusHeading(".answer-panel h2");
+    }
   });
 }
 
@@ -847,16 +976,23 @@ function runsView() {
   const detail = node("div", {class: "operation-detail"});
   const [reportField, reportFile] = fileField("Saved evidence report", ".json");
   async function setBaseline(id) {
+    const project = state.project;
     await projectApi("settings", {baseline: id});
-    state.project.baseline = id;
+    if (state.project !== project) return;
+    project.baseline = id;
+    if (!detail.isConnected) return;
     render();
-    focusHeading(".operation-detail h2");
+    const result = view.querySelector(".run-summary");
+    if (result) {
+      result.tabIndex = -1;
+      result.focus();
+    }
   }
   if (current) {
     const result = node("div");
     const terminal = !["running", "cancelling"].includes(current.state);
-    detail.append(node("section", {class: "run-summary"}, heading("Run evidence"),
-      node("div", {class: "run-state"}, node("strong", {}, caption(current.state)),
+    detail.append(node("section", {class: "run-summary"}, current.has_evidence ? null : heading("Run evidence"),
+      current.has_evidence ? null : node("div", {class: "run-state"}, node("strong", {}, caption(current.state)),
         node("span", {}, current.scope), node("time", {datetime: current.started}, runDate.format(new Date(current.started)))),
       current.error ? hint(current.error) : null,
       ["cancelled", "timed out", "interrupted"].includes(current.state) ?
@@ -877,12 +1013,27 @@ function runsView() {
     option("", "No baseline selected", state.project.baseline),
     ...saved.map(run => option(run.id, runLabel(run), state.project.baseline))
   ]);
-  const previous = state.runs[state.runs.findIndex(run => run.id === state.run) + 1];
+  const older = state.runs.slice(state.runs.findIndex(run => run.id === state.run) + 1);
+  const previous = older[0];
+  const suggestion = node("div");
+  if (current?.state === "complete" && !state.project.baseline) {
+    const candidate = older.find(entry => entry.state === "complete" && entry.has_evidence &&
+      entry.kind === current.kind && entry.environment === current.environment && entry.prefix === current.prefix &&
+      entry.scope === current.scope && (entry.cases ?? []).length === (current.cases ?? []).length &&
+      (entry.cases ?? []).every(name => current.cases.includes(name)));
+    if (candidate) {
+      projectApi("reference-preview", {run: current.id, candidate: candidate.id}).then(({compared}) => {
+        if (suggestion.isConnected && compared > 0) suggestion.append(
+          hint(`Previous result with ${compared} comparable checks: ${runLabel(candidate)}`),
+          button("Use previous result as reference", event => work(event.currentTarget, "Saving reference…", () => setBaseline(candidate.id))));
+      }).catch(() => {});
+    }
+  }
   return node("div", {class: "runs-layout"}, detail,
     node("aside", {class: "run-tools", "aria-label": "Run history and baseline"},
       current?.has_evidence ? button(state.project.baseline === current.id ? "Remove baseline" : "Use as baseline", event =>
         work(event.currentTarget, "Saving baseline…", () => setBaseline(state.project.baseline === current.id ? "" : current.id))) : null,
-      node("details", {}, node("summary", {}, "Run history and baseline"),
+      suggestion, node("details", {}, node("summary", {}, "Run history and baseline"),
         state.runs.length ? historyField : null,
         previous ? node("p", {}, node("a", {href: `#${state.project.id}/1/${previous.id}`}, "Open previous run")) : null,
         saved.length ? form({label: "Save baseline", run: () => setBaseline(baseline.value)}, baselineField) : null),
@@ -980,9 +1131,23 @@ async function loadPage(focus = false) {
   const epoch = ++pageEpoch;
   clearTimeout(poll);
   const [id, tab, run] = location.hash.slice(1).split("/");
+  state.stopRecent?.();
+  state.stopRecent = null;
+  if (id === "example" || id === "report") {
+    state.project = null;
+    if (id === "report" && !state.openReport) { location.replace("#"); return; }
+    if (id === "example") {
+      const scenario = tab || "regression";
+      const result = await api("example", {scenario});
+      if (epoch !== pageEpoch) return;
+      readOnlyResult(result, "Offline example", scenario);
+    } else readOnlyResult(state.openReport.result, state.openReport.title);
+    if (focus) focusHeading();
+    return;
+  }
   if (!id) {
     state.project = null;
-    await home();
+    await home(epoch);
     if (focus && epoch === pageEpoch) focusHeading();
     return;
   }

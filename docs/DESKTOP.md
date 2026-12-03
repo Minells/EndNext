@@ -158,3 +158,15 @@ per verificare la riapertura su una copia del database.
 | Browser | Chromium 159.0.8154.6 e WebKit 27.2 sullo ZIP estratto. Due visite, sessione offline, export autonomo, layout 375/768/1440, zoom 200%, focus e axe. Catena misurata di resilienza anche dalla GUI in Chromium. |
 | Prestazioni | 1.000 asserzioni, 250 casi. Chromium ha impiegato 106,7 ms per importazione e apertura, 22,7 ms per filtro e 32,8 ms per il dettaglio. WebKit ha impiegato rispettivamente 117,1, 15,0 e 33,0 ms. Mac arm64 con macOS 26.4.1. |
 | ZIP | `EndNext-macOS-arm64.zip`, SHA-256 `00f33a19acee43e6839177ccd1e3ed3ea93e38efcbb76ee889a866d946f91c76`. |
+
+## Verifica guidata e lettura dei risultati
+
+Al primo avvio, **Try an offline example** apre un esempio isolato dai progetti personali. I tre esiti confrontano risposte sintetiche verificate dal motore. **Open a saved result** legge un report JSON EndNext v1 o v2 senza richiedere un contratto o creare un progetto. Il file rimane in memoria per la visita. Per conservarlo nello storico di un progetto usare **Import evidence** in Runs.
+
+Collegando un servizio, Operations indica quali casi selezionati sono pronti. Quando alcuni attendono dati, **Review ready cases** apre l’anteprima del solo gruppo pronto e indica quanti casi restano fuori. **Review live run** mantiene la selezione completa. In entrambi i percorsi l’invio live richiede l’approvazione del piano.
+
+La sintesi di Runs indica il problema osservato, la provenienza e la copertura. Una verifica parziale conserva sia le difformità sia i dati mancanti. **Copy summary** copia il testo visibile e offre la selezione manuale se gli appunti sono indisponibili. Lo storico propone un riferimento precedente con selezione e ambiente corrispondenti quando il motore trova controlli confrontabili. La scelta resta esplicita. I progetti recenti mostrano il risultato dell’ultima esecuzione. Il report HTML autonomo apre con la stessa sintesi delle evidenze salvate.
+
+### Prova con persone
+
+Per misurare la comprensione, consegnare un report con una regressione e una verifica incompleta. Cronometrare dalla sua apertura finché la persona identifica il campo, la difformità e il perimetro. Obiettivo pilota: quattro persone su cinque entro 30 secondi senza assistenza. Per la prima verifica reale, partire dal servizio demo già avviato e misurare separatamente il tempo dall’apertura dell’app al risultato. Obiettivo pilota: quattro persone su cinque entro tre minuti. Registrare separatamente le richieste di aiuto, gli errori di interpretazione e il tempo di installazione.

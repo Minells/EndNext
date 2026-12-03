@@ -22,6 +22,7 @@ from endnext.planner import MAX_CASES
 from endnext.policy import Target
 
 from .actions import review
+from .example import example
 from .resilience import Resilience
 
 _ID = re.compile(r"[0-9a-f]{32}")
@@ -678,6 +679,12 @@ class Workspace:
             return self._dispatch(path, data)
 
     def _dispatch(self, path: str, data: JsonObject) -> object:
+        if path == "/api/example":
+            return example(self.work, string(data, "scenario", "regression"))
+        if path == "/api/read-report":
+            return review(
+                self.work, string(data, "document").encode(), None, "", "reader", None
+            )
         if path == "/api/projects":
             projects = []
             for (payload,) in self.db.execute(
@@ -686,7 +693,10 @@ class Workspace:
                 project = decode_json(payload.encode(), "project")
                 history = self._history(string(project, "id"))
                 projects.append(
-                    {key: project[key] for key in ("id", "title", "origin", "version")}
+                    {
+                        key: project[key]
+                        for key in ("id", "title", "origin", "version", "baseline")
+                    }
                     | {"recent": history[0] if history else None}
                 )
             return projects
@@ -810,6 +820,12 @@ class Workspace:
                     )
                 process.kill()
             return {"cancelled": True}
+        if path == "/api/reference-preview":
+            report, _ = self._load_run(identifier, string(data, "run"))
+            before, _ = self._load_run(identifier, string(data, "candidate"))
+            if not report or not before:
+                raise InputError("Both runs need saved evidence for a comparison.")
+            return review(self.work, report, before, "", "reference", None)
         if path in {"/api/review", "/api/export"}:
             report, observation = self._load_run(identifier, string(data, "run"))
             if report is None:
