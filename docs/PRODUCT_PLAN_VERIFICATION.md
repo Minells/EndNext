@@ -19,16 +19,37 @@ issue #29.
 
 Il gate iniziale pytest ha superato 437 test con coverage combinata del 98,09%.
 
-## Incrementi verificati
+## Matrice di consegna
 
-| Tappa | Ingresso e prova | Esito |
-| --- | --- | --- |
-| 1. Ricerca del riferimento | Runs propone il primo risultato utilizzabile. `test_reference_search_skips_incompatible_case_identity` esegue tre suite con lo stesso nome di caso, scarta l'operazione intermedia incompatibile, poi conferma il riferimento e verifica quattro controlli confrontabili. | Due prove desktop mirate passate. Mypy strict, sintassi JavaScript e controllo diff passati. |
-| 1. Ultima variazione | Recent projects mantiene l'esecuzione che ha rilevato il problema e la collega da tastiera. `test_recent_retains_failure_until_the_same_check_passes` registra A difforme, B su un'altra operazione e C conforme sul controllo di A. | Desktop e Chromium passati. |
-| 1. Condivisione | Runs e lettore dalla home copiano un riepilogo dai metadati e scaricano HTML autonomo. La prova Chromium simula appunti indisponibili, controlla il testo e riapre il collegamento dal launcher Python dopo il riavvio, con la porta precedente occupata. | Chromium passato. Bundle macOS firmato ad hoc con registrazione dello schema URI. |
-| 2. Identità e più difformità | Check, Runs, HTML autonomo e confronto CI. La prova CLI in `test_diff.py` produce tre finding, cambia ordine, ripara solo `/quantity`, applica un'eccezione isolata e confronta una baseline v1. Un secondo test verifica il limite con 40 errori e il codice 2 quando il confronto è incompleto. | Entrambe le prove CLI passate. Gate pytest 448 test passati e coverage 97,25%. |
-| 3. HAR | Import / Export → Preview HAR → Save archive cases → Review offline suite. `test_har_preview_resolves_ambiguity_and_keeps_private_data_out` verifica file malformato, conferma, associazione, mancata risposta, dati sensibili e riapertura. | Prova di integrazione e Chromium passati. Esempio `examples/items.har`. |
-| 3. Postman | Import / Export → Preview collection → Save collection cases → Review offline suite. `test_postman_import_uses_saved_examples_and_leaves_request_only_cases_incomplete` verifica esempi, richieste da completare, script e autenticazione esclusi, riapertura. | Prove di integrazione e Chromium passate. Esempio `examples/items.postman_collection.json`. |
-| 3. OpenAPI 3.0 | Import OpenAPI file, Inspect e Check. `test_openapi_30_response_semantics_and_local_request_references` verifica schema di richiesta distinto, riferimenti locali, `nullable`, limite esclusivo, `writeOnly` e diagnostica per un costrutto 3.1. | Otto prove CLI mirate e Chromium passati. Esempio `examples/items.openapi30.json`. |
-| 4. Misura reale | Resilience → Measure a real client → Start proxy → Measure client request → Assess client → Correlate. Chromium ha misurato il client sintetico, è tornato alla schermata, ha rifiutato un artefatto incompatibile e ha verificato il rilascio della porta dopo il completamento e dopo l'arresto manuale. Pytest ha ripetuto il percorso con esito HTTP 503 e annullamento della richiesta con rilascio della porta. | Chromium e prove pytest mirate passati. |
-| 5. SARIF | Runs → Export evidence → SARIF e `endnext report --format sarif`. `test_schema_findings_keep_separate_identity_across_cli_html_and_exceptions` confronta identità, eccezione e verifica incompleta. | Prova CLI passata. `EndNext-synthetic-findings.sarif` con cinque risultati validato contro lo schema OASIS 2.1.0. |
+| Tappa e funzione disponibile | Ingresso | Prova ed esito | Commit | Artefatto |
+| --- | --- | --- | --- | --- |
+| 1. Storico, riferimento e condivisione | Recent projects, Runs, Copy summary | **Verificato.** A rileva un problema, B esegue un altro controllo, C risolve A. Una difformità successiva su B lascia A visibile fino a C. La ricerca scarta il riferimento incompatibile. Chromium copia i dati consentiti, riapre la prova dopo il riavvio su una porta diversa e gestisce un progetto indisponibile. | `4af99e7`, `4f3e07f`, `1a65091`, `a30aa14` | `macos-package.log`, `EndNext-synthetic-findings.html` |
+| 2. Più difformità di schema | Check, Runs, HTML autonomo, confronto CLI e GitHub Action | **Verificato.** Tre difformità conservano le identità dopo il riordino. La correzione risolve un solo finding. L'eccezione resta singola. Le baseline v1 e v2 sono leggibili. Le prove coprono limite, troncamento e omessa esposizione dei nomi dinamici. | `bf41db1`, `72a4d0e`, `a445df6` | [Decisione tecnica](SCHEMA_FINDING_IDENTITIES.md), `EndNext-synthetic-findings.html` |
+| 3. Import offline e OpenAPI 3.0 | Import OpenAPI file, Import / Export, Review offline suite | **Verificato.** Chromium importa HAR e Postman fino al risultato. Pytest copre abbinamento ambiguo, file malformato, richiesta senza risposta, dati sensibili e riapertura. La CLI verifica riferimenti locali, `nullable`, `writeOnly`, limite esclusivo e diagnostica 3.0. | `0d92e0f`, `5d7b715`, `6cfd97d` | `examples/items.har`, `examples/items.postman_collection.json`, `examples/items.openapi30.json` |
+| 4. Resilienza reale | Resilience → Measure a real client | **Verificato.** Scenario, proxy, GET autorizzato, misura, valutazione e correlazione nella stessa schermata. Chromium verifica ritorno alla misura e rilascio della porta. Pytest copre annullamento, HTTP 503 e artefatti incompatibili. | `659c9b1` | `macos-package.log`, `macos-package/chromium-measured.png` |
+| 5. SARIF | Runs → Export evidence → SARIF, `endnext report --format sarif` | **Verificato.** CLI, desktop e HTML riportano le stesse difformità. Il file con cinque risultati, un'eccezione e un controllo incompleto è valido secondo lo schema OASIS 2.1.0. La guida documenta la generazione in GitHub Actions. | `51a7e78`, `a445df6` | `EndNext-synthetic-findings.sarif` |
+| 6. Pacchetti desktop | EndNext.app, launcher e installer Windows | **macOS ad hoc verificato.** `codesign` sulla copia estratta, Chromium fuori dal checkout, archivio vuoto e riapertura di un archivio v1. **Firma Developer ID e notarizzazione bloccate.** Servono certificato e profilo Apple autorizzato. **Windows implementato, da verificare sul runner.** Il push richiesto per attivarlo è stato respinto dalla revisione automatica e richiede autorizzazione esplicita. | `0104b93` | `EndNext-macOS-arm64.zip`, [guida ai pacchetti](DESKTOP_PACKAGING.md), `.github/workflows/desktop-windows.yml` |
+| 7. Estensioni locali | `explain`, `plugin`, `graphql`, `grpc`, `telemetry`, `share` | **Verificato.** Preview AI e fallback, regola installata e disabilitata, casi conformi/difformi/incompleti GraphQL e gRPC, correlazione OTLP con e senza risorse, lettura autorizzata, revoca e isolamento tra progetti. | `7e5b52d`, `77efd64`, `f064f33` | [Esempi ripetibili](EXTENSIONS.md), `tests/test_extensions.py` |
+| 8. Integrazione e consegna | CLI e desktop dal pacchetto estratto | **Verificato in Chromium.** 488 test pytest, coverage 97,25%, Ruff e mypy strict. Tastiera, focus, axe, temi e layout a 375, 768 e 1440 px. Wheel e sdist installati in ambienti separati fuori dal checkout. **WebKit da verificare.** Il processo 27.2 chiude il contesto all'apertura della pagina in questo ambiente. | Revisione applicativa `a445df6` | `pytest.log`, `coverage.xml`, `macos-package/matrix/`, `python-install.log`, `SHA256SUMS` |
+
+I pacchetti, i log, gli screenshot e gli altri file generati sono nella cartella
+`output/verification` accanto ai checkout. I risultati riguardano verifiche
+automatiche con dati sintetici. Le prove con persone e team indipendenti
+rimangono nella issue #29.
+
+## Benchmark su 1.000 asserzioni
+
+Misure del 3 e 4 dicembre 2026 con Chromium 159.0.8154.6 sullo stesso Mac arm64,
+con lo stesso insieme sintetico di 250 casi. Le prime due righe usano
+l'ingresso da sorgente. La terza documenta il bundle estratto.
+
+| Revisione e modalità | Importazione e apertura | Filtro | Dettaglio |
+| --- | ---: | ---: | ---: |
+| `b612acc`, sorgente | 122,9 ms | 2,1 ms | 33,2 ms |
+| `a445df6`, sorgente | 107,6 ms | 2,2 ms | 33,5 ms |
+| `a445df6`, bundle macOS estratto | 108,3 ms | 21,3 ms | 33,4 ms |
+
+Nella prova da sorgente, l'importazione e l'apertura hanno impiegato 15,3 ms
+in meno. Il filtro e l'apertura del dettaglio sono rimasti entro 0,3 ms dai
+valori di partenza. I risultati sono singole misure per modalità. I log sono
+`browser-baseline.log`, `browser-final.log` e `macos-package.log`.
