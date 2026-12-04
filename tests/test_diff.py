@@ -195,12 +195,42 @@ def test_schema_findings_keep_separate_identity_across_cli_html_and_exceptions(
     assert any(
         item["properties"]["verdict"] == "INCONCLUSIVE" for item in sarif_run["results"]
     )
+    historical = json.loads(
+        run_cli(
+            "report", good, "--format", "sarif", "--baseline", bad, offline=True
+        ).stdout
+    )
+    resolved = [
+        item
+        for item in historical["runs"][0]["results"]
+        if item.get("baselineState") == "absent"
+    ]
+    assert len(resolved) == 3 and all(
+        item["properties"]["evidence"] == "baseline" for item in resolved
+    )
+    persistent = json.loads(
+        run_cli(
+            "report", bad, "--format", "sarif", "--baseline", bad, offline=True
+        ).stdout
+    )
+    assert (
+        sum(
+            item.get("baselineState") == "unchanged"
+            for item in persistent["runs"][0]["results"]
+        )
+        == 3
+    )
     older, _ = _saved_reports(
         tmp_path, [_record(fixture["case"], "FAIL", field="/quantity")], []
     )
     legacy_delta = json.loads(_diff(older, bad).stdout)
     assert legacy_delta["counts"]["existing_failure"] == 1
     assert legacy_delta["counts"]["new_failure"] == 2
+    stale = json.loads(_diff(bad, older).stdout)
+    assert (stale["counts"]["existing_failure"], stale["counts"]["unverified"]) == (
+        1,
+        4,
+    )
     legacy_identity = next(
         c["baseline"]["fingerprint"]
         for c in legacy_delta["changes"]
@@ -237,6 +267,32 @@ def test_schema_collection_is_bounded_and_truncation_reaches_comparison(tmp_path
     assert comparison["counts"]["existing_failure"] == 32
     assert comparison["truncated_checks"] == 1
     assert comparison["exit_code"] == 2
+
+
+def test_schema_collection_bounds_redacted_dynamic_paths_and_names_missing_fields(
+    tmp_path,
+):
+    contract = json.loads(CONTRACT.read_text())
+    contract["components"]["schemas"]["Item"] = {
+        "type": "object",
+        "required": ["quantity", "revision"],
+        "properties": {
+            "quantity": {"type": "integer"},
+            "revision": {"type": "integer"},
+        },
+        "additionalProperties": {"type": "integer"},
+    }
+    contract_path = write_json(tmp_path / "contract.json", contract)
+    fixture = json.loads(PASS.read_text())
+    body = {f"private-key-{i}": SENTINEL for i in range(140)}
+    bad = write_json(tmp_path / "fixture.json", {**fixture, "body": body})
+    result = cli(contract_path, bad, offline=True)
+    assert result.returncode == 1, result.stderr
+    assertions = json.loads(result.stdout)["assertions"]
+    failed = [value for value in assertions if value["verdict"] == "FAIL"]
+    assert {q["field"] for q in failed} == {"/[redacted]", "/quantity", "/revision"}
+    assert sum(q.get("truncated", False) for q in failed) == 1
+    assert "private-key" not in result.stdout and SENTINEL not in result.stdout
 
 
 def test_fingerprint_ignores_operation_id_fixture_name_and_record_order(tmp_path):
