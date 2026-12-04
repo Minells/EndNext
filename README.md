@@ -434,6 +434,12 @@ appended when present. An absent field is JSON `null`, and the root JSON pointer
 is the empty string. Operation IDs, fixture filenames, run IDs, assertion
 order, verdicts, and message text are outside the fingerprint.
 
+### Optional extensions
+
+See the [extension examples](docs/EXTENSIONS.md) for optional explanations,
+declarative rules, offline GraphQL and gRPC, telemetry linkage, and local
+sharing.
+
 ### Export SARIF for review
 
 In EndNext Desktop, choose **Runs**, open a result and select **SARIF** under

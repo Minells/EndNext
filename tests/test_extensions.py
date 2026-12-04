@@ -1,8 +1,12 @@
 import json
+import os
+import signal
+import subprocess
+import sys
 from http.server import BaseHTTPRequestHandler
 
 import pytest
-from test_check import EXAMPLES, FAIL, SENTINEL, cli, run_cli
+from test_check import ENTRY_POINT, EXAMPLES, FAIL, SENTINEL, cli, run_cli
 from test_desktop import listening
 
 from endnext.inputs import InputError
@@ -416,3 +420,190 @@ def test_protocols_identify_invalid_descriptions_and_unsupported_streaming(tmp_p
             offline=True,
         ).stderr
     )
+
+
+def test_telemetry_links_resources_only_with_matching_trace_association(tmp_path):
+    result = tmp_path / "result.json"
+    result.write_text(cli(offline=True).stdout)
+    trace = tmp_path / "trace.json"
+    sample = [sys.executable, str(EXAMPLES / "telemetry_sample.py"), str(result)]
+    trace.write_bytes(subprocess.check_output(sample, timeout=5))
+    args = (
+        "telemetry",
+        result,
+        trace,
+        "--resource",
+        EXAMPLES / "items.kubernetes-service.json",
+        "--resource",
+        EXAMPLES / "items.gateway-route.json",
+    )
+    linked = json.loads(run_cli(*args, offline=True).stdout)
+    assert (
+        linked["correlated"]
+        and linked["run_id"] == json.loads(result.read_text())["run_id"]
+    )
+    (span,) = linked["matches"]
+    assert span["traceId"] == "a" * 32
+    assert {item["kind"] for item in span["resources"]} == {"Service", "HTTPRoute"}
+    trace.write_bytes(subprocess.check_output([*sample, "--unlinked"], timeout=5))
+    unlinked = json.loads(run_cli(*args, offline=True).stdout)
+    assert not unlinked["correlated"] and not unlinked["matches"]
+
+    raw = json.loads(subprocess.check_output(sample, timeout=5))
+    group = raw["resourceSpans"][0]
+    span = group["scopeSpans"][0]["spans"][0]
+    group["resource"] = {"attributes": span["attributes"]}
+    span["attributes"] = [None, {"key": "raw.body", "value": {"stringValue": SENTINEL}}]
+    trace.write_text(json.dumps(raw))
+    assert SENTINEL not in run_cli(*args, offline=True).stdout
+    assert json.loads(run_cli("telemetry", result, trace, offline=True).stdout)[
+        "correlated"
+    ]
+    span["spanId"] = "0" * 16
+    trace.write_text(json.dumps(raw))
+    assert "hexadecimal" in run_cli(*args, offline=True).stderr
+    group["resource"]["attributes"].append(group["resource"]["attributes"][0])
+    trace.write_text(json.dumps(raw))
+    assert "repeats" in run_cli(*args, offline=True).stderr
+    trace.write_text("{}")
+    assert "resourceSpans" in run_cli(*args, offline=True).stderr
+    invalid = tmp_path / "resource.json"
+    invalid.write_text('{"kind":"Pod"}')
+    assert (
+        "Kubernetes Service"
+        in run_cli(
+            "telemetry", result, trace, "--resource", invalid, offline=True
+        ).stderr
+    )
+    invalid.write_text('{"kind":"Service","metadata":{"name":"INVALID"}}')
+    assert (
+        "valid name"
+        in run_cli(
+            "telemetry", result, trace, "--resource", invalid, offline=True
+        ).stderr
+    )
+    doc = json.loads(result.read_text())
+    doc["run_id"] = "invalid"
+    result.write_text(json.dumps(doc))
+    assert "valid run ID" in run_cli(*args, offline=True).stderr
+
+
+def test_local_publication_requires_recipient_grant_and_supports_project_isolation(
+    tmp_path,
+):
+    report = tmp_path / "result.json"
+    report.write_text(cli(fixture=FAIL, offline=True).stdout)
+    store = tmp_path / "owner"
+    args = ("share", "--store", store)
+    first = json.loads(
+        run_cli(
+            *args,
+            "publish",
+            report,
+            "--project",
+            "alpha",
+            "--recipient",
+            "casey",
+            offline=True,
+        ).stdout
+    )
+    second = json.loads(
+        run_cli(
+            *args,
+            "publish",
+            report,
+            "--project",
+            "beta",
+            "--recipient",
+            "devon",
+            offline=True,
+        ).stdout
+    )
+    assert (
+        first["access_token"]
+        not in (store / "alpha" / (first["publication"] + ".json")).read_text()
+    )
+    with subprocess.Popen(
+        [str(ENTRY_POINT), *map(str, args), "serve", "--port", "0"],
+        text=True,
+        stdout=subprocess.PIPE,
+    ) as server:
+        try:
+            assert server.stdout is not None
+            address = server.stdout.readline().strip()
+            assert address.startswith("http://127.0.0.1:")
+
+            def read(publication, project, recipient, token):
+                return subprocess.run(
+                    [
+                        str(ENTRY_POINT),
+                        "share",
+                        "read",
+                        address,
+                        publication,
+                        "--project",
+                        project,
+                        "--recipient",
+                        recipient,
+                    ],
+                    env=os.environ | {"ENDNEXT_SHARE_TOKEN": token},
+                    text=True,
+                    capture_output=True,
+                    timeout=10,
+                    check=False,
+                )
+
+            allowed = read(
+                first["publication"], "alpha", "casey", first["access_token"]
+            )
+            assert (
+                allowed.returncode == 0
+                and "/quantity" in allowed.stdout
+                and SENTINEL not in allowed.stdout
+            )
+            assert (
+                read(
+                    first["publication"], "alpha", "devon", first["access_token"]
+                ).returncode
+                == 2
+            )
+            assert (
+                read(
+                    first["publication"], "beta", "casey", first["access_token"]
+                ).returncode
+                == 2
+            )
+            assert (
+                read(
+                    second["publication"], "beta", "devon", first["access_token"]
+                ).returncode
+                == 2
+            )
+            assert (
+                run_cli(
+                    *args,
+                    "revoke",
+                    first["publication"],
+                    "--project",
+                    "alpha",
+                    offline=True,
+                ).returncode
+                == 0
+            )
+            assert (
+                read(
+                    first["publication"], "alpha", "casey", first["access_token"]
+                ).returncode
+                == 2
+            )
+            assert (
+                read(
+                    second["publication"], "beta", "devon", second["access_token"]
+                ).returncode
+                == 0
+            )
+        finally:
+            if os.name == "posix":
+                server.send_signal(signal.SIGINT)
+            else:
+                server.terminate()

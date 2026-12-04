@@ -75,3 +75,47 @@ richiedono un'altra fonte di evidenza. Scrivi un testo in `quantity` per
 provare una difformità. Ometti `grpcStatus` per una verifica incompleta.
 [ProtoJSON](https://protobuf.dev/programming-guides/json/)
 [Status gRPC](https://grpc.io/docs/guides/status-codes/)
+
+## OpenTelemetry e risorse esportate
+
+```sh
+endnext check examples/items.openapi.json examples/item-pass.json --format json > result.json
+python examples/telemetry_sample.py result.json > trace.json
+endnext telemetry result.json trace.json --resource examples/items.kubernetes-service.json --resource examples/items.gateway-route.json > telemetry-link.json
+```
+
+L'import legge OTLP JSON. Cerca l'identificativo esatto del run nell'attributo
+`endnext.run.id` e conserva gli identificativi della traccia e dello span
+corrispondenti. L'esempio associa un `Service` esportato con gli attributi
+`k8s.namespace.name` e `k8s.service.name`. Per un `HTTPRoute` usa
+`gateway.namespace.name` e `gateway.route.name`, da registrare nella propria
+strumentazione. Usando `--unlinked` nell'esempio, il risultato mostra
+`correlated: false`. L'associazione si basa sugli attributi espliciti del
+file. Non richiede connessioni a collector, gateway o cluster. [OTLP JSON](https://opentelemetry.io/docs/specs/otlp/#json-protobuf-encoding)
+[Gateway HTTPRoute](https://gateway-api.sigs.k8s.io/api-types/httproute/)
+
+## Pubblicazione locale volontaria
+
+Un proprietario pubblica un riepilogo sanificato per un destinatario e avvia
+il lettore su loopback. Il proprietario consegna privatamente il grant emesso
+dal comando `publish`. Il grant è associato a progetto, pubblicazione e nome
+del destinatario. Ogni grant ha un token casuale, conservato nell'archivio
+del proprietario come digest.
+
+```sh
+endnext share --store ./owner-share publish result.json --project items --recipient casey
+endnext share --store ./owner-share serve --port 11436
+```
+
+Nel terminale del destinatario, usa il token e l'identificativo ricevuti.
+
+```sh
+ENDNEXT_SHARE_TOKEN='token ricevuto' endnext share read http://127.0.0.1:11436 ID --project items --recipient casey
+```
+
+Il proprietario revoca l'accesso con `endnext share --store ./owner-share
+revoke ID --project items`. Una lettura successiva richiede un nuovo grant.
+Progetti, destinatari e grant restano vincolati. Il servizio legge solo i
+riepiloghi autorizzati. L'archivio va tenuto in una directory accessibile
+soltanto al proprietario. Il nome del destinatario identifica il grant locale,
+mentre la prova di accesso è il token. Il prototipo opera sullo stesso host.

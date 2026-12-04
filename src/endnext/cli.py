@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import sys
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -14,6 +15,8 @@ from uuid import uuid4
 from .api_v1 import CheckResult, FixtureChecker
 from .baseline import compare, render_diff, render_summary
 from .branding import help_heading
+from .collaboration import publish as publish_shared
+from .collaboration import read_publication, revoke, serve
 from .contract import Contract
 from .correlation import correlate, render_correlation
 from .dashboard import load_dashboard, publish_dashboard
@@ -41,6 +44,7 @@ from .rule_plugin import apply_rule, disable_rule, install_rule
 from .sarif import render_sarif
 from .scan import ScanRun, scan
 from .suite import run_suite
+from .telemetry import link_telemetry
 
 
 class _Writable(Protocol):
@@ -212,6 +216,39 @@ def main(argv: list[str] | None = None) -> int:
             required=True,
             help="Root query field or qualified unary service method",
         )
+    telemetry = commands.add_parser(
+        "telemetry", help="Link saved OpenTelemetry spans to a run."
+    )
+    telemetry.add_argument("current", type=Path, help="Saved evidence report")
+    telemetry.add_argument("trace", type=Path, help="Saved OTLP JSON trace")
+    telemetry.add_argument(
+        "--resource",
+        type=Path,
+        action="append",
+        default=[],
+        help="Exported Service or HTTPRoute JSON",
+    )
+    sharing = commands.add_parser(
+        "share", help="Publish or read a sanitized result on a local sharing service."
+    )
+    sharing.add_argument(
+        "--store", type=Path, default=Path.home() / ".endnext" / "shared"
+    )
+    share_actions = sharing.add_subparsers(dest="share_action", required=True)
+    share_publish = share_actions.add_parser("publish")
+    share_publish.add_argument("current", type=Path)
+    share_publish.add_argument("--project", required=True)
+    share_publish.add_argument("--recipient", required=True)
+    share_serve = share_actions.add_parser("serve")
+    share_serve.add_argument("--port", type=int, default=0)
+    share_read = share_actions.add_parser("read")
+    share_read.add_argument("origin")
+    share_read.add_argument("publication")
+    share_read.add_argument("--project", required=True)
+    share_read.add_argument("--recipient", required=True)
+    share_revoke = share_actions.add_parser("revoke")
+    share_revoke.add_argument("publication")
+    share_revoke.add_argument("--project", required=True)
     dashboard = commands.add_parser(
         "dashboard",
         help="Generate a standalone HTML review of saved evidence.",
@@ -259,6 +296,38 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        if args.command == "share":
+            if args.share_action == "publish":
+                print(
+                    json.dumps(
+                        publish_shared(
+                            args.store, args.current, args.project, args.recipient
+                        ),
+                        indent=2,
+                    )
+                )
+            elif args.share_action == "serve":
+                serve(args.store, args.port)
+            elif args.share_action == "read":
+                shared = read_publication(
+                    args.origin,
+                    args.project,
+                    args.publication,
+                    args.recipient,
+                    os.environ.get("ENDNEXT_SHARE_TOKEN", ""),
+                )
+                print(json.dumps(shared, indent=2))
+            else:
+                revoke(args.store, args.project, args.publication)
+                print("Publication revoked.")
+            return 0
+        if args.command == "telemetry":
+            print(
+                json.dumps(
+                    link_telemetry(args.current, args.trace, args.resource), indent=2
+                )
+            )
+            return 0
         if args.command in {"graphql", "grpc"}:
             payload, code = check_protocol(
                 args.command,
