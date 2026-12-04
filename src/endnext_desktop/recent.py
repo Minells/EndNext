@@ -5,7 +5,7 @@ import sqlite3
 
 from endnext.baseline import CheckKey
 from endnext.evidence import SCHEMA_RULE
-from endnext.inputs import InputError, JsonObject, decode_json
+from endnext.inputs import InputError, Json, JsonObject, decode_json
 
 from .actions import saved_report
 
@@ -145,3 +145,24 @@ def latest(db: sqlite3.Connection, project: str, latest_run: str) -> JsonObject 
         "verdict": verdict,
         "unverified": verdict != "PASS" and verified_run != latest_run,
     }
+
+
+def previous_unverified(
+    db: sqlite3.Connection, project: str, newest_run: str, change_run: str
+) -> list[Json]:
+    return [
+        {
+            "run": run,
+            "started": started,
+            "operation": operation,
+            "field": field,
+            "verdict": verdict,
+        }
+        for run, started, operation, field, verdict in db.execute(
+            "SELECT finding.changed_run, run.started, finding.operation, finding.field, finding.verdict "
+            "FROM recent_findings finding JOIN runs run ON run.id=finding.changed_run "
+            "WHERE finding.project=? AND finding.verified_run<>? AND finding.changed_run<>? "
+            "AND finding.verdict<>'PASS' ORDER BY finding.changed_order DESC, finding.operation, finding.field LIMIT 5",
+            (project, newest_run, change_run),
+        )
+    ]

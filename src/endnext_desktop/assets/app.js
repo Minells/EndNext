@@ -219,7 +219,12 @@ async function home(epoch) {
               change.field ? [" · ", code(change.field)] : null),
             change.unverified ? hint("Not rechecked in the latest run.") : null,
             node("p", {}, node("a", {href: `#${item.id}/1/${change.run}`}, "Open change evidence"), " · ",
-              node("time", {datetime: change.started}, runDate.format(new Date(change.started))))) : null) : null);
+              node("time", {datetime: change.started}, runDate.format(new Date(change.started))))) : null,
+          item.previous_unverified.length ? node("details", {class: "recent-change"},
+            node("summary", {}, "Other findings to recheck"),
+            node("ul", {class: "plain-list"}, item.previous_unverified.map(previous =>
+              node("li", {}, node("a", {href: `#${item.id}/1/${previous.run}`}, previous.operation,
+                previous.field ? [" · ", code(previous.field)] : null))))) : null) : null);
     })) : null;
   if (epoch !== pageEpoch) return;
   view.replaceChildren(node("div", {class: "home"}, recent, node("section", {class: "connect", "aria-labelledby": "connect-title"},

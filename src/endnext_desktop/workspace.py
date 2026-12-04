@@ -777,6 +777,12 @@ class Workspace:
                 project = decode_json(payload.encode(), "project")
                 identifier = string(project, "id")
                 history = self._history(identifier, limit=1)
+                newest_run = string(history[0], "id") if history else ""
+                change = (
+                    recent.latest(self.db, identifier, newest_run)
+                    if newest_run
+                    else None
+                )
                 projects.append(
                     {
                         key: project[key]
@@ -784,11 +790,12 @@ class Workspace:
                     }
                     | {
                         "recent": history[0] if history else None,
-                        "change": recent.latest(
-                            self.db, identifier, string(history[0], "id")
+                        "change": change,
+                        "previous_unverified": recent.previous_unverified(
+                            self.db, identifier, newest_run, string(change, "run")
                         )
-                        if history
-                        else None,
+                        if change
+                        else [],
                     }
                 )
             return projects

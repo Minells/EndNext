@@ -457,6 +457,9 @@ def test_recent_retains_failure_until_the_same_check_passes(desk, demo):
     assert home()["recent"]["id"] == different
     assert home()["change"] == {**change, "unverified": True}
     assert call("review", run=home()["change"]["run"])["answer"]["outcome"] == "FAIL"
+    unrelated_failure = run_capture("/dependency", "broken separately", 1)
+    assert home()["change"]["run"] == unrelated_failure
+    assert [entry["run"] for entry in home()["previous_unverified"]] == [failure]
     resolved = run_capture("/ready", 3, 0)
     change = home()["change"]
     assert (
@@ -470,6 +473,9 @@ def test_recent_retains_failure_until_the_same_check_passes(desk, demo):
         "PASS",
         False,
     )
+    assert [entry["run"] for entry in home()["previous_unverified"]] == [
+        unrelated_failure
+    ]
 
     with desk.db:
         desk.db.execute("DROP TABLE recent_findings")

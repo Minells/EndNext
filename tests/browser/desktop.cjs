@@ -279,6 +279,11 @@ async function flow(engine, service) {
       await page.goto(linkTarget);
       await visible(page.getByRole("heading", {name: "Case evidence"}));
       await visible(page.getByText("/quantity", {exact: true}).first());
+      await page.goto(linkTarget.replace(/#[a-f0-9]{32}\//, "#" + "0".repeat(32) + "/"));
+      await visible(page.getByRole("heading", {name: "Result unavailable"}));
+      await visible(page.getByRole("link", {name: "Back to projects"}));
+      await page.goto(linkTarget);
+      await visible(page.getByRole("heading", {name: "Case evidence"}));
     } finally {
       await new Promise(resolve => reserved.close(resolve));
     }

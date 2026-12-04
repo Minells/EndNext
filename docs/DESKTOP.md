@@ -69,6 +69,8 @@ L'artefatto di questa sessione è per macOS su Apple Silicon, con firma ad hoc p
 **Open change evidence** riapre l'esecuzione che ha rilevato la variazione.
 Una difformità resta **Not rechecked in the latest run** se una successiva
 esecuzione riguarda altri controlli, un altro ambiente o un'altra revisione.
+Se emerge una variazione più recente, **Other findings to recheck** conserva
+i cinque problemi precedenti più recenti che attendono ancora una verifica.
 Un controllo superato nella stessa revisione e nello stesso ambiente può
 risolvere la difformità. La home legge la sintesi salvata con i risultati.
 Al primo avvio, un archivio precedente aggiorna l'indice dalle prove salvate.
