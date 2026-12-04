@@ -1,8 +1,11 @@
-"""OpenAPI 3.1 adapter for offline response checks."""
+"""OpenAPI 3.0 and 3.1 adapter for offline response checks."""
 
 import hashlib
+import json
 import re
-from dataclasses import dataclass
+from collections.abc import Iterator
+from dataclasses import dataclass, replace
+from itertools import islice
 from pathlib import Path
 from typing import cast
 
@@ -11,10 +14,15 @@ from jsonschema_path import SchemaPath
 from openapi_core import OpenAPI
 from openapi_core.templating.responses.exceptions import ResponseNotFound
 from openapi_core.templating.responses.finders import ResponseFinder
-from openapi_core.validation.schemas import oas31_schema_validators_factory
+from openapi_core.validation.schemas import (
+    oas30_read_schema_validators_factory,
+    oas31_schema_validators_factory,
+)
 from referencing.exceptions import Unresolvable
 
 from .evidence import (
+    SCHEMA_FINDING_LIMIT,
+    SCHEMA_RULE,
     Assertion,
     Inventory,
     InventoryOperation,
@@ -25,6 +33,7 @@ from .inputs import (
     METHODS,
     Fixture,
     InputError,
+    Json,
     JsonObject,
     read_file,
     walk,
@@ -44,7 +53,6 @@ _JSON_TYPES = {
     list: "array",
     dict: "object",
 }
-_SCHEMA_RULE = "response.body.schema"
 
 
 def _check_offline_references(document: JsonObject) -> None:
@@ -86,6 +94,7 @@ class ResponseSelection:
 class Contract:
     api: OpenAPI
     digest: str
+    openapi_30: bool = False
 
     @classmethod
     def load(cls, path: Path) -> "Contract":
@@ -94,16 +103,31 @@ class Contract:
         version = document.get("openapi")
         if not isinstance(version, str):
             raise InputError("The contract requires an OpenAPI version.")
-        if not re.fullmatch(r"3\.1\.[0-9]+", version):
-            raise InputError("Only OpenAPI 3.1.x contracts are supported.")
+        if not re.fullmatch(r"3\.[01]\.[0-9]+", version):
+            raise InputError("Only OpenAPI 3.0.x and 3.1.x contracts are supported.")
+        openapi_30 = version.startswith("3.0.")
         _check_offline_references(document)
         try:
             api = OpenAPI.from_dict(document)
-        except (SchemaError, ValidationError, Unresolvable, RecursionError):
+        except ValidationError as error:
+            if openapi_30 and error.absolute_path:
+                location = "/" + "/".join(
+                    str(item).replace("~", "~0").replace("/", "~1")
+                    for item in error.absolute_path
+                    if isinstance(item, (str, int))
+                )
+                if len(location) <= 200 and location.isprintable():
+                    raise InputError(
+                        f"OpenAPI 3.0 could not read {location}. Check the fields against the 3.0 schema."
+                    ) from None
             raise InputError(
                 "The OpenAPI contract is invalid or has an unresolved reference."
             ) from None
-        return cls(api, hashlib.sha256(data).hexdigest())
+        except (SchemaError, Unresolvable, RecursionError):
+            raise InputError(
+                "The OpenAPI contract is invalid or has an unresolved reference."
+            ) from None
+        return cls(api, hashlib.sha256(data).hexdigest(), openapi_30)
 
     def inventory(self) -> Inventory:
         paths = self.api.spec / "paths"
@@ -152,7 +176,7 @@ class Contract:
 
     def check(
         self, fixture: Fixture, selection: ResponseSelection
-    ) -> tuple[Operation, Assertion]:
+    ) -> tuple[Operation, tuple[Assertion, ...]]:
         try:
             return selection.operation, self._check_body(fixture, selection)
         except (SchemaError, Unresolvable, RecursionError):
@@ -160,35 +184,50 @@ class Contract:
                 "The OpenAPI contract has an invalid schema or reference."
             ) from None
 
-    def _check_body(self, fixture: Fixture, selection: ResponseSelection) -> Assertion:
+    def _check_body(
+        self, fixture: Fixture, selection: ResponseSelection
+    ) -> tuple[Assertion, ...]:
         if selection.media is None or "schema" not in selection.media:
             raise InputError("The selected contract response has no body schema.")
         schema = selection.media / "schema"
         value = schema.read_value()
         if value is False:
-            return Assertion(
-                _SCHEMA_RULE,
-                "FAIL",
-                "The documented JSON response body schema.",
-                "The boolean response schema rejects every JSON body.",
-                "",
+            return (
+                Assertion(
+                    SCHEMA_RULE,
+                    "FAIL",
+                    "The documented JSON response body schema.",
+                    "The boolean response schema rejects every JSON body.",
+                    "",
+                    constraint=_constraint(["false"]),
+                ),
             )
         if value is True:
-            return Assertion(
-                _SCHEMA_RULE,
+            return (
+                Assertion(
+                    SCHEMA_RULE,
+                    "PASS",
+                    "The documented JSON response body schema.",
+                    "The boolean response schema accepts any JSON body.",
+                ),
+            )
+        factory = (
+            oas30_read_schema_validators_factory
+            if self.openapi_30
+            else oas31_schema_validators_factory
+        )
+        validator = factory.create(self.api.spec, schema)
+        errors = validator.validator.iter_errors(_ordered(fixture.body))
+        findings = _collect_failures(errors)
+        if findings:
+            return findings
+        return (
+            Assertion(
+                SCHEMA_RULE,
                 "PASS",
                 "The documented JSON response body schema.",
-                "The boolean response schema accepts any JSON body.",
-            )
-        validator = oas31_schema_validators_factory.create(self.api.spec, schema)
-        error = next(validator.validator.iter_errors(fixture.body), None)
-        if error is not None:
-            return _schema_failure(error)
-        return Assertion(
-            _SCHEMA_RULE,
-            "PASS",
-            "The documented JSON response body schema.",
-            "The response body matches its schema.",
+                "The response body matches its schema.",
+            ),
         )
 
 
@@ -226,6 +265,37 @@ def _inventory_operation(
     )
 
 
+def _ordered(body: Json) -> Json:
+    if isinstance(body, list):
+        return [_ordered(item) for item in body]
+    if isinstance(body, dict):
+        return {key: _ordered(body[key]) for key in sorted(body)}
+    return body
+
+
+def _constraint(path: list[str | int]) -> str:
+    encoded = json.dumps(path, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _collect_failures(errors: Iterator[ValidationError]) -> tuple[Assertion, ...]:
+    findings: dict[tuple[str, str], Assertion] = {}
+    truncated = False
+    for error in islice(errors, 4 * SCHEMA_FINDING_LIMIT + 1):
+        finding = _schema_failure(error)
+        assert finding.constraint is not None and finding.field is not None
+        key = (finding.field, finding.constraint)
+        if key not in findings and len(findings) >= SCHEMA_FINDING_LIMIT:
+            truncated = True
+            break
+        findings.setdefault(key, finding)
+    else:
+        # Also bound raw errors when many dynamic paths collapse to one public field.
+        truncated = next(errors, None) is not None
+    ordered = tuple(findings[key] for key in sorted(findings))
+    return (replace(ordered[0], truncated=True), *ordered[1:]) if truncated else ordered
+
+
 def _schema_failure(error: ValidationError) -> Assertion:
     # Only static messages, schema paths and JSON type names go into the report.
     schema_path = list(error.absolute_schema_path)
@@ -240,7 +310,16 @@ def _schema_failure(error: ValidationError) -> Assertion:
         else "[redacted]"
         for part in error.absolute_path
     ]
+    if error.validator == "required" and isinstance(error.validator_value, list):
+        for field in error.validator_value:
+            if (
+                isinstance(field, str)
+                and error.message == f"{field!r} is a required property"
+            ):
+                segments.append(field.replace("~", "~0").replace("/", "~1"))
+                break
     pointer = "".join(f"/{part}" for part in segments)
+    constraint = _constraint(schema_path)
     if error.validator == "type":
         observed = _JSON_TYPES[type(error.instance)]
         allowed = error.validator_value
@@ -250,17 +329,19 @@ def _schema_failure(error: ValidationError) -> Assertion:
         ):
             expected = " or ".join(str(item) for item in types)
             return Assertion(
-                _SCHEMA_RULE,
+                SCHEMA_RULE,
                 "FAIL",
                 expected,
                 f"The schema expects {expected}. The observed JSON type is {observed}.",
                 pointer,
                 observed,
+                constraint,
             )
     return Assertion(
-        _SCHEMA_RULE,
+        SCHEMA_RULE,
         "FAIL",
         "The documented JSON response body schema.",
         "A schema constraint failed at this location.",
         pointer,
+        constraint=constraint,
     )

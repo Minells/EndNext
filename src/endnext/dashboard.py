@@ -24,6 +24,10 @@ class Evidence:
     def key(self) -> CheckKey:
         return CheckKey.for_case(self.case, self.assertion.rule)
 
+    @property
+    def fingerprint(self) -> str:
+        return self.key.fingerprint(self.assertion.field, self.assertion.constraint)
+
 
 @dataclass(frozen=True)
 class Dashboard:
@@ -77,10 +81,14 @@ def load_dashboard(
             else None
         )
         delta = compare(saved, report, exceptions=exceptions)
-        before = {entry.key: entry for entry in _evidence(saved)}
-        after = {entry.key: entry for entry in results}
+        before = {entry.fingerprint: entry for entry in _evidence(saved)}
+        after = {entry.fingerprint: entry for entry in results}
         changes = tuple(
-            ChangeEvidence(change, before.get(change.check), after.get(change.check))
+            ChangeEvidence(
+                change,
+                before.get(change.baseline.fingerprint) if change.baseline else None,
+                after.get(change.current.fingerprint) if change.current else None,
+            )
             for change in sorted(delta.changes, key=lambda change: not change.blocks)
         )
         comparison = Comparison(baseline.name, saved, delta, changes)

@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import sys
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -14,15 +15,19 @@ from uuid import uuid4
 from .api_v1 import CheckResult, FixtureChecker
 from .baseline import compare, render_diff, render_summary
 from .branding import help_heading
+from .collaboration import publish as publish_shared
+from .collaboration import read_publication, revoke, serve
 from .contract import Contract
 from .correlation import correlate, render_correlation
 from .dashboard import load_dashboard, publish_dashboard
 from .dashboard_html import render_dashboard
-from .evidence import Assertion, Inventory, Operation, counts
+from .evidence import Assertion, Inventory, Operation, counts, report_version
 from .exceptions import load_exceptions
+from .explain import explain
 from .inputs import InputError
 from .planner import Plan, PlanConfig, build_plan
 from .policy import Target
+from .protocols import check_protocol
 from .reporting import SavedReport, format_counts, render
 from .reporting import safe_terminal as _terminal
 from .resilience import OPERATION as DEPENDENCY_OPERATION
@@ -35,8 +40,11 @@ from .resilience_evidence import (
 )
 from .resilience_proxy import serve_proxy
 from .resilience_scenario import materialize_scenario
+from .rule_plugin import apply_rule, disable_rule, install_rule
+from .sarif import render_sarif
 from .scan import ScanRun, scan
 from .suite import run_suite
+from .telemetry import link_telemetry
 
 
 class _Writable(Protocol):
@@ -157,8 +165,90 @@ def main(argv: list[str] | None = None) -> int:
         "input_report", type=Path, help="Saved EndNext evidence JSON"
     )
     report_command.add_argument(
-        "--format", choices=("text", "markdown"), default="text"
+        "--format", choices=("text", "markdown", "sarif"), default="text"
     )
+    report_command.add_argument(
+        "--baseline", type=Path, help="Baseline evidence for SARIF"
+    )
+    report_command.add_argument(
+        "--exceptions", type=Path, help="Finding exceptions for SARIF"
+    )
+    explanation = commands.add_parser(
+        "explain", help="Preview a sanitized explanation or ask a local model."
+    )
+    explanation.add_argument("current", type=Path, help="Saved evidence report")
+    explanation.add_argument("--baseline", type=Path, help="Optional saved reference")
+    explanation.add_argument(
+        "--case", default="", help="Select a case instead of the leading problem"
+    )
+    explanation.add_argument("--provider", default="", help="Local Ollama HTTP origin")
+    explanation.add_argument("--model", default="", help="Installed provider model")
+    explanation.add_argument(
+        "--send", action="store_true", help="Send the previewed, sanitized facts"
+    )
+    plugin = commands.add_parser(
+        "plugin", help="Install and apply optional offline rules."
+    )
+    plugin.add_argument(
+        "--store",
+        type=Path,
+        default=Path.home() / ".endnext" / "rules",
+        help="Directory for installed declarative rules",
+    )
+    plugin_actions = plugin.add_subparsers(dest="plugin_action", required=True)
+    plugin_actions.add_parser("install").add_argument("file", type=Path)
+    plugin_actions.add_parser("disable").add_argument("name")
+    apply_plugin = plugin_actions.add_parser("apply")
+    apply_plugin.add_argument("name")
+    apply_plugin.add_argument("current", type=Path)
+    for name in ("graphql", "grpc"):
+        protocol = commands.add_parser(
+            name, help=f"Check a saved {name} response offline."
+        )
+        protocol.add_argument(
+            "description",
+            type=Path,
+            help="Introspection result or protobuf descriptor JSON",
+        )
+        protocol.add_argument("response", type=Path, help="Saved response JSON")
+        protocol.add_argument(
+            "--operation",
+            required=True,
+            help="Root query field or qualified unary service method",
+        )
+    telemetry = commands.add_parser(
+        "telemetry", help="Link saved OpenTelemetry spans to a run."
+    )
+    telemetry.add_argument("current", type=Path, help="Saved evidence report")
+    telemetry.add_argument("trace", type=Path, help="Saved OTLP JSON trace")
+    telemetry.add_argument(
+        "--resource",
+        type=Path,
+        action="append",
+        default=[],
+        help="Exported Service or HTTPRoute JSON",
+    )
+    sharing = commands.add_parser(
+        "share", help="Publish or read a sanitized result on a local sharing service."
+    )
+    sharing.add_argument(
+        "--store", type=Path, default=Path.home() / ".endnext" / "shared"
+    )
+    share_actions = sharing.add_subparsers(dest="share_action", required=True)
+    share_publish = share_actions.add_parser("publish")
+    share_publish.add_argument("current", type=Path)
+    share_publish.add_argument("--project", required=True)
+    share_publish.add_argument("--recipient", required=True)
+    share_serve = share_actions.add_parser("serve")
+    share_serve.add_argument("--port", type=int, default=0)
+    share_read = share_actions.add_parser("read")
+    share_read.add_argument("origin")
+    share_read.add_argument("publication")
+    share_read.add_argument("--project", required=True)
+    share_read.add_argument("--recipient", required=True)
+    share_revoke = share_actions.add_parser("revoke")
+    share_revoke.add_argument("publication")
+    share_revoke.add_argument("--project", required=True)
     dashboard = commands.add_parser(
         "dashboard",
         help="Generate a standalone HTML review of saved evidence.",
@@ -195,7 +285,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     for command in (check, inspect, plan, suite, scan_command):
         command.add_argument(
-            "contract", type=Path, help="Local OpenAPI 3.1 JSON or YAML document"
+            "contract", type=Path, help="Local OpenAPI 3.0 or 3.1 JSON or YAML document"
         )
         command.add_argument(
             "--format", choices=("text", "json"), default="text", help="Output format"
@@ -206,6 +296,76 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        if args.command == "share":
+            if args.share_action == "publish":
+                print(
+                    json.dumps(
+                        publish_shared(
+                            args.store, args.current, args.project, args.recipient
+                        ),
+                        indent=2,
+                    )
+                )
+            elif args.share_action == "serve":
+                serve(args.store, args.port)
+            elif args.share_action == "read":
+                shared = read_publication(
+                    args.origin,
+                    args.project,
+                    args.publication,
+                    args.recipient,
+                    os.environ.get("ENDNEXT_SHARE_TOKEN", ""),
+                )
+                print(json.dumps(shared, indent=2))
+            else:
+                revoke(args.store, args.project, args.publication)
+                print("Publication revoked.")
+            return 0
+        if args.command == "telemetry":
+            print(
+                json.dumps(
+                    link_telemetry(args.current, args.trace, args.resource), indent=2
+                )
+            )
+            return 0
+        if args.command in {"graphql", "grpc"}:
+            payload, code = check_protocol(
+                args.command,
+                args.description,
+                args.response,
+                args.operation,
+                engine_version,
+            )
+            print(payload)
+            return code
+        if args.command == "plugin":
+            if args.plugin_action == "install":
+                print(f"Installed {install_rule(args.store, args.file)}.")
+                return 0
+            if args.plugin_action == "disable":
+                disable_rule(args.store, args.name)
+                print("Rule disabled.")
+                return 0
+            payload, code = apply_rule(
+                args.store, args.name, args.current, engine_version
+            )
+            print(payload)
+            return code
+        if args.command == "explain":
+            print(
+                json.dumps(
+                    explain(
+                        args.current,
+                        args.baseline,
+                        args.case,
+                        args.provider,
+                        args.model,
+                        args.send,
+                    ),
+                    indent=2,
+                )
+            )
+            return 0
         if args.command == "correlate":
             joined = correlate(args.scan_report, args.resilience_report)
             print(render_correlation(joined, output_format=args.format))
@@ -240,6 +400,20 @@ def main(argv: list[str] | None = None) -> int:
             publish_dashboard(args.output, render_dashboard(model))
             return 0
         if args.command == "report":
+            if args.format == "sarif":
+                print(
+                    render_sarif(
+                        load_dashboard(
+                            args.input_report, args.baseline, args.exceptions
+                        ),
+                        engine_version,
+                    )
+                )
+                return 0
+            if args.baseline is not None or args.exceptions is not None:
+                raise InputError(
+                    "--baseline and --exceptions require --format sarif for report."
+                )
             print(
                 render(
                     SavedReport.load(args.input_report),
@@ -444,7 +618,14 @@ def _show_check(result: CheckResult, output_format: str) -> int:
         )
         for detail in result.assertions:
             if detail is not assertion:
-                print(f"  {detail.verdict} {detail.rule} · {detail.reason}")
+                location = (
+                    "" if detail.field is None else f" at {detail.field or '(root)'}"
+                )
+                print(
+                    f"  {detail.verdict} {detail.rule}{_terminal(location)} · {detail.reason}"
+                )
+        if any(detail.truncated for detail in result.assertions):
+            print("Schema findings were truncated. Additional problems may remain.")
         print(format_counts(counts(result.assertions)))
     return result.exit_code
 
@@ -540,6 +721,12 @@ def _show_scan(
     if output_format == "json":
         payload = asdict(run)
         del payload["measurement"]
+        for case, document in zip(run.cases, payload["cases"], strict=True):
+            document["assertions"] = [
+                assertion.to_report() for assertion in case.assertions
+            ]
+            if case.assertion is not None:
+                document["assertion"] = case.assertion.to_report()
         if proxy is not None and run.measurement is not None:
             payload["proxy_observation"] = {
                 **asdict(proxy),
@@ -549,7 +736,9 @@ def _show_scan(
         print(
             json.dumps(
                 {
-                    "schema_version": "2",
+                    "schema_version": report_version(
+                        item for case in run.cases for item in case.assertions
+                    ),
                     "engine_version": engine_version,
                     "run_id": str(uuid4()),
                     "contract_digest": f"sha256:{digest}",

@@ -1,18 +1,29 @@
 """Serve the desktop UI and its session-scoped API on IPv4 loopback."""
 
-import fcntl
+import argparse
+import errno
 import hmac
 import json
 import os
+import re
 import secrets
 import signal
 import subprocess
+import sys
 import threading
+import time
 from http import HTTPStatus
+from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from pathlib import Path
-from typing import cast
+from socketserver import TCPServer
+from typing import BinaryIO, cast
+
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
 
 from endnext.inputs import InputError, JsonObject, decode_json
 
@@ -47,6 +58,11 @@ class Server(ThreadingHTTPServer):
         self.host = f"127.0.0.1:{self.server_port}"
         self.origin = f"http://{self.host}"
 
+    def server_bind(self) -> None:
+        # The listener already has a literal loopback address.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.socket.getsockname()[:2]
+
     def process_request(self, request, client_address):  # type: ignore[no-untyped-def]
         if not self._connections.acquire(blocking=False):
             self.shutdown_request(request)
@@ -63,6 +79,9 @@ class Server(ThreadingHTTPServer):
             super().process_request_thread(request, client_address)
         finally:
             self._connections.release()
+
+    def request_shutdown(self) -> None:
+        threading.Thread(target=self.shutdown, daemon=True).start()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -170,7 +189,11 @@ class Handler(BaseHTTPRequestHandler):
             payload: JsonObject = decode_json(
                 self.rfile.read(length), "application request"
             )
-            self._json(HTTPStatus.OK, server.workspace.dispatch(self.path, payload))
+            if self.path == "/api/quit":
+                self._json(HTTPStatus.OK, {"closing": True})
+                server.request_shutdown()
+            else:
+                self._json(HTTPStatus.OK, server.workspace.dispatch(self.path, payload))
         except InputError as error:
             self._json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
@@ -186,48 +209,123 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def _open(url: str) -> None:
-    subprocess.run(["/usr/bin/open", url], check=True)
+    if sys.platform == "win32":
+        os.startfile(url)
+    else:
+        subprocess.run(["/usr/bin/open", url], check=True)
 
 
-def main() -> int:
-    root = Path(
-        os.environ.get(
-            "ENDNEXT_DATA_DIR", str(Path.home() / "Library/Application Support/EndNext")
+def _lock(stream: BinaryIO) -> bool:
+    try:
+        if sys.platform == "win32":
+            stream.seek(0)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as error:
+        if isinstance(error, BlockingIOError) or (
+            sys.platform == "win32" and error.errno in {errno.EACCES, errno.EDEADLK}
+        ):
+            return False
+        raise
+    return True
+
+
+def _request_quit(port: int) -> bool:
+    connection = HTTPConnection("127.0.0.1", port, timeout=1)
+    try:
+        connection.request("GET", "/")
+        response = connection.getresponse()
+        page = response.read(65_536)
+        session = re.search(
+            rb'<meta name="endnext-session" content="([A-Za-z0-9_-]+)">', page
         )
-    )
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (root / "instance.lock").open("a+", encoding="ascii") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            lock.seek(0)
-            import re
-            import time
+        if response.status != HTTPStatus.OK or not session:
+            return False
+        connection.request(
+            "POST",
+            "/api/quit",
+            b"{}",
+            {
+                "Origin": f"http://127.0.0.1:{port}",
+                "Content-Type": "application/json",
+                "X-EndNext-Session": session[1].decode("ascii"),
+            },
+        )
+        response = connection.getresponse()
+        return (
+            response.status == HTTPStatus.OK
+            and response.read(256) == b'{"closing": true}'
+        )
+    except (OSError, HTTPException):
+        return False
+    finally:
+        connection.close()
 
+
+def _data_directory() -> Path:
+    override = os.environ.get("ENDNEXT_DATA_DIR")
+    if override is not None:
+        return Path(override)
+    if sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA")
+        return (Path(local) if local else Path.home() / "AppData/Local") / "EndNext"
+    return Path.home() / "Library/Application Support/EndNext"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="endnext-desktop")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--open-result", help="Open a local EndNext result link.")
+    action.add_argument(
+        "--quit", action="store_true", help="Close the current local EndNext session."
+    )
+    options = parser.parse_args(argv)
+    route = ""
+    if options.open_result is not None:
+        parts = re.fullmatch(
+            r"endnext://result/([0-9a-f]{32})/([0-9a-f]{32})", options.open_result
+        )
+        if parts is None:
+            parser.error("Enter a valid local EndNext result link.")
+        route = f"#{parts[1]}/1/{parts[2]}"
+    root = _data_directory()
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    port_file = root / "instance.lock"
+    guard = root / "instance.guard" if sys.platform == "win32" else port_file
+    with guard.open("a+b") as lock:
+        if not _lock(lock):
             for _ in range(20):
-                port = lock.read().strip()
+                try:
+                    port = port_file.read_text(encoding="ascii").strip()
+                except (OSError, UnicodeError):
+                    port = ""
                 if re.fullmatch(r"[1-9][0-9]{0,4}", port) and int(port) <= 65535:
-                    if os.environ.get("ENDNEXT_NO_BROWSER") != "1":
-                        _open(f"http://127.0.0.1:{port}/")
-                    return 0
+                    if options.quit:
+                        if _request_quit(int(port)):
+                            for _ in range(30):
+                                if _lock(lock):
+                                    return 0
+                                time.sleep(0.1)
+                            return 1
+                    else:
+                        if os.environ.get("ENDNEXT_NO_BROWSER") != "1":
+                            _open(f"http://127.0.0.1:{port}/{route}")
+                        return 0
                 time.sleep(0.1)
-                lock.seek(0)
             return 1
-        lock.seek(0)
-        lock.truncate()
-        lock.flush()
+        if options.quit:
+            return 0
+        port_file.write_text("", encoding="ascii")
         workspace = Workspace(root)
         try:
             with Server(workspace) as server:
-                lock.write(str(server.server_port))
-                lock.flush()
+                port_file.write_text(str(server.server_port), encoding="ascii")
                 if os.environ.get("ENDNEXT_NO_BROWSER") != "1":
-                    _open(server.origin + "/")
+                    _open(server.origin + "/" + route)
                 signal.signal(
                     signal.SIGTERM,
-                    lambda *_: threading.Thread(
-                        target=server.shutdown, daemon=True
-                    ).start(),
+                    lambda *_: server.request_shutdown(),
                 )
                 try:
                     server.serve_forever()
@@ -235,4 +333,5 @@ def main() -> int:
                     pass
         finally:
             workspace.close()
+            port_file.write_text("", encoding="ascii")
         return 0

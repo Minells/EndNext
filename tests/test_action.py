@@ -19,6 +19,7 @@ METADATA = EXAMPLES.parent / "action.yml"
         ("mixed", 1, "new_failure"),
         ("invalid", 2, None),
         ("excepted", 0, "new_failure"),
+        ("multiple", 1, "new_failure"),
     ],
 )
 def test_composite_action_collects_evidence_before_applying_gate(
@@ -39,6 +40,27 @@ def test_composite_action_collects_evidence_before_applying_gate(
     if scenario == "mixed":
         baseline_cases.append(_record("missing", "PASS", field="/other"))
     baseline, current = _saved_reports(tmp_path, baseline_cases, current_records)
+    if scenario == "multiple":
+        findings = [
+            {**report["assertion"], "field": field, "constraint": str(index) * 64}
+            for index, field in enumerate(("/quantity", "/price", "/revision"))
+        ]
+        current.write_text(
+            json.dumps(
+                {
+                    "schema_version": "3",
+                    "cases": [{**report, "assertions": findings}],
+                    "counts": {
+                        "ERROR": 0,
+                        "INCONCLUSIVE": 0,
+                        "FAIL": 3,
+                        "WARN": 0,
+                        "PASS": 0,
+                        "SKIPPED": 0,
+                    },
+                }
+            )
+        )
     if scenario == "invalid":
         current.write_text("invalid JSON")
     policy_path = ""
@@ -103,8 +125,8 @@ def test_composite_action_collects_evidence_before_applying_gate(
         assert [file.name for file in evidence.iterdir()] == ["diff.json"]
         result = json.loads((evidence / "diff.json").read_text())
         assert result["exit_code"] == code
-        assert result["counts"][kind] == 1
-        blocked = scenario in {"mixed", "regression"}
+        assert result["counts"][kind] == (3 if scenario == "multiple" else 1)
+        blocked = scenario in {"mixed", "regression", "multiple"}
         incomplete = scenario in {"mixed", "incomplete"}
         assert result["blocking_regressions"] is blocked
         assert result["incomplete_verification"] is incomplete

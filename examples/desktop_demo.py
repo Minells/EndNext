@@ -51,7 +51,7 @@ def main() -> None:
             elif self.path == "/service/schema.json":
                 payload = json.dumps(prefixed)
             elif self.path == "/incompatible.json":
-                payload = json.dumps({**contract, "openapi": "3.0.0"})
+                payload = json.dumps({**contract, "openapi": "3.2.0"})
             elif self.path == "/dependency" and args.dependency_file:
                 payload = '{"quantity":3}'
             elif self.path == "/verify-dependency" and args.dependency_file:

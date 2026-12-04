@@ -1,0 +1,29 @@
+{
+  "info": {
+    "name": "Items synthetic example",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Items",
+      "item": [
+        {
+          "name": "Item with a saved response",
+          "request": {"method": "GET", "url": "{{baseUrl}}/items/sample"},
+          "response": [
+            {
+              "name": "Quantity response",
+              "code": 200,
+              "header": [{"key": "Content-Type", "value": "application/json"}],
+              "body": "{\"quantity\":7}"
+            }
+          ]
+        },
+        {
+          "name": "Item without a saved response",
+          "request": {"method": "GET", "url": {"raw": "https://example.test/items/:id", "path": ["items", ":id"]}}
+        }
+      ]
+    }
+  ]
+}

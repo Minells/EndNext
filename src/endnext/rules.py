@@ -31,7 +31,12 @@ def verify(
         selection=selection,
         imported=imported,
     )
-    assertions = [schema, status, media, _expected_status(fixture)]
+    assertions = [
+        *(schema if isinstance(schema, tuple) else (schema,)),
+        status,
+        media,
+        _expected_status(fixture),
+    ]
     if imported and fixture.expected_access is not None:
         assertions.append(_expected_access(fixture))
     if imported and fixture.expected_cache_directive is not None:
@@ -75,7 +80,7 @@ def _schema_assertion(
     *,
     selection: ResponseSelection,
     imported: bool,
-) -> Assertion:
+) -> Assertion | tuple[Assertion, ...]:
     rule = "response.body.schema"
     expectation = "The documented JSON response body schema."
     if body_forbidden(fixture.method, fixture.status):
@@ -118,8 +123,8 @@ def _schema_assertion(
             "The observed body uses a format outside JSON validation.",
         )
     try:
-        _, assertion = contract.check(fixture, selection)
-        return assertion
+        _, assertions = contract.check(fixture, selection)
+        return assertions
     except InputError:
         if imported:
             raise

@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from .contract import Contract
 from .coverage import Coverage, OperationCoverage
-from .evidence import Assertion, Operation, counts
+from .evidence import Assertion, Operation, counts, report_version
 from .inputs import MAX_BYTES, Fixture, InputError
 from .planner import Case, PlanConfig, PlannedCase, build_plan, load_plan_fixture
 from .reporting import SavedReport, render
@@ -32,14 +32,21 @@ class SuiteCase:
     assertions: tuple[Assertion, ...]
     status: int | None = None
     media_type: str | None = None
+    acquired_at: str | None = None
 
     def to_report(self) -> dict[str, object]:
+        observation: dict[str, object] = {
+            "status": self.status,
+            "media_type": self.media_type,
+        }
+        if self.acquired_at is not None:
+            observation["acquired_at"] = self.acquired_at
         return {
             "case": self.case,
             "operation": asdict(self.operation),
             "source": self.source,
-            "observation": {"status": self.status, "media_type": self.media_type},
-            "assertions": [asdict(assertion) for assertion in self.assertions],
+            "observation": observation,
+            "assertions": [assertion.to_report() for assertion in self.assertions],
         }
 
 
@@ -96,7 +103,13 @@ def _verify_case(
                 ),
             )
     return SuiteCase(
-        case.name, operation, source, assertions, fixture.status, fixture.media_type
+        case.name,
+        operation,
+        source,
+        assertions,
+        fixture.status,
+        fixture.media_type,
+        fixture.acquired_at,
     )
 
 
@@ -136,6 +149,7 @@ def run_suite(
             executed = any(assertion.verdict in _EXECUTED for assertion in assertions)
             incomplete = not executed or any(
                 assertion.verdict in {"ERROR", "INCONCLUSIVE"}
+                or assertion.truncated
                 or (assertion.rule == "suite.case" and assertion.verdict == "SKIPPED")
                 for assertion in assertions
             )
@@ -147,7 +161,9 @@ def run_suite(
 
     totals = counts(assertion for case in outcomes for assertion in case.assertions)
     report = {
-        "schema_version": "2",
+        "schema_version": report_version(
+            assertion for case in outcomes for assertion in case.assertions
+        ),
         "engine_version": engine_version,
         "run_id": str(uuid4()),
         "contract_digest": f"sha256:{contract.digest}",

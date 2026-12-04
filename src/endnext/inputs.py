@@ -5,6 +5,7 @@ import math
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Literal, cast
 
@@ -19,6 +20,9 @@ PATH_PARAMETER = re.compile(r"\{([^{}]+)\}")
 CASE_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}")
 MEDIA_TYPE = re.compile(r"[a-zA-Z0-9!#$&^_.+-]+/[a-zA-Z0-9!#$&^_.+-]+")
 CACHE_DIRECTIVE = re.compile(r"[a-zA-Z0-9_-]{1,64}")
+_ACQUISITION_TIME = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})"
+)
 type BodyState = Literal["complete", "absent", "invalid", "truncated"]
 
 
@@ -30,6 +34,15 @@ def is_json_media_type(media_type: str | None) -> bool:
     return media_type is not None and (
         media_type == "application/json" or media_type.endswith("+json")
     )
+
+
+def acquisition_time(raw: Json) -> str | None:
+    if not isinstance(raw, str) or not _ACQUISITION_TIME.fullmatch(raw):
+        return None
+    try:
+        return datetime.fromisoformat(raw).isoformat()
+    except ValueError:
+        return None
 
 
 class InputError(Exception):
@@ -121,6 +134,7 @@ class Fixture:
     expected_access: bool | None = None
     expected_cache_directive: str | None = None
     cache_control: str | None = None
+    acquired_at: str | None = None
 
     @classmethod
     def load(cls, path: Path) -> "Fixture":
@@ -229,6 +243,11 @@ class Fixture:
             ),
             None,
         )
+        acquired_at = acquisition_time(obj.get("acquired_at"))
+        if "acquired_at" in obj and acquired_at is None:
+            raise InputError(
+                "Set acquired_at to an ISO 8601 date and time with a time zone."
+            )
 
         return cls(
             case,
@@ -245,4 +264,5 @@ class Fixture:
             cast(bool | None, access),
             cache.lower() if sensitive and isinstance(cache, str) else None,
             cache_control,
+            acquired_at,
         )

@@ -3,6 +3,8 @@
 import json
 import os
 import socket
+import subprocess
+import sys
 import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -163,8 +165,45 @@ def finish(call, run):
     return until(ready)
 
 
-def test_loopback_session_host_origin_and_closed_asset_paths(desk):
-    with Server(desk) as server:
+def test_launcher_reuses_instance_and_can_quit(tmp_path):
+    args = [sys.executable, "-I", "-m", "endnext_desktop"]
+    env = os.environ | {"ENDNEXT_DATA_DIR": str(tmp_path), "ENDNEXT_NO_BROWSER": "1"}
+    marker = tmp_path / "instance.lock"
+    with subprocess.Popen(args, env=env, cwd=tmp_path) as desktop:
+
+        def started():
+            exit_code = desktop.poll()
+            if exit_code is not None:
+                pytest.fail(f"Desktop exited before publishing its port ({exit_code}).")
+            return marker.is_file() and marker.read_text()
+
+        try:
+            port = until(started, timeout=30)
+            assert (
+                subprocess.run(args, env=env, check=False, timeout=15).returncode == 0
+            )
+            assert marker.read_text() == port
+            assert (
+                subprocess.run(
+                    [*args, "--quit"], env=env, check=False, timeout=15
+                ).returncode
+                == 0
+            )
+            assert desktop.wait(timeout=5) == 0
+            assert marker.read_text() == ""
+        finally:
+            if desktop.poll() is None:
+                desktop.terminate()
+
+
+def test_loopback_session_host_origin_and_closed_asset_paths(desk, monkeypatch):
+    def reject_lookup(host):
+        pytest.fail(f"The desktop listener tried to resolve {host}.")
+
+    with monkeypatch.context() as startup:
+        startup.setattr(socket, "getfqdn", reject_lookup)
+        server = Server(desk)
+    with server:
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:
@@ -344,6 +383,289 @@ def test_offline_post_capture_mixed_export_baseline_and_expiration(
     )
 
 
+def test_reference_search_skips_incompatible_case_identity(desk, demo):
+    origin, _ = demo
+    project = desk.dispatch("/api/connect", {"address": origin + "/openapi.json"})
+    call = project_actions(desk, project["id"])
+
+    def run_capture(method, path):
+        name = "same-selection"
+        call(
+            "capture",
+            consent=True,
+            document=json.dumps(
+                {
+                    "case": name,
+                    "method": method,
+                    "path_template": path,
+                    "status": 200,
+                    "expected_status": 200,
+                    "media_type": "application/json",
+                    "body": {"quantity": 8},
+                }
+            ),
+        )
+        run = call("run", kind="suite", cases=[name])
+        assert finish(call, run)["exit_code"] == 0
+        return run["id"]
+
+    reference = run_capture("POST", "/capture")
+    incompatible = run_capture("GET", "/ready")
+    assert call("reference-suggestion", run=incompatible) == {"compared": 0}
+    current = run_capture("POST", "/capture")
+    suggestion = call("reference-suggestion", run=current)
+    assert suggestion["candidate"]["id"] == reference
+    assert suggestion["compared"] == 4
+    assert call("project")["project"]["baseline"] == ""
+    call("settings", baseline=reference)
+    assert (
+        call("review", run=current)["model"]["comparison"]["diff"]["compared_checks"]
+        == 4
+    )
+
+
+def test_recent_retains_failure_until_the_same_check_passes(desk, demo):
+    origin, _ = demo
+    project = desk.dispatch("/api/connect", {"address": origin + "/openapi.json"})
+    call = project_actions(desk, project["id"])
+
+    def run_capture(path, quantity, exit_code):
+        name = path.removeprefix("/")
+        call(
+            "capture",
+            consent=True,
+            document=json.dumps(
+                {
+                    "case": name,
+                    "method": "GET",
+                    "path_template": path,
+                    "status": 200,
+                    "expected_status": 200,
+                    "media_type": "application/json",
+                    "body": {"quantity": quantity},
+                }
+            ),
+        )
+        run = call("run", kind="suite", cases=[name])
+        assert finish(call, run)["exit_code"] == exit_code
+        return run["id"]
+
+    def home():
+        return desk.dispatch("/api/projects", {})[0]
+
+    run_capture("/ready", 1, 0)
+    assert home()["change"] is None
+    failure = run_capture("/ready", "broken", 1)
+    change = home()["change"]
+    assert (
+        change["run"],
+        change["field"],
+        change["verdict"],
+        change["unverified"],
+    ) == (
+        failure,
+        "/quantity",
+        "FAIL",
+        False,
+    )
+    different = run_capture("/dependency", 2, 0)
+    assert home()["recent"]["id"] == different
+    assert home()["change"] == {**change, "unverified": True}
+    assert call("review", run=home()["change"]["run"])["answer"]["outcome"] == "FAIL"
+    unrelated_failure = run_capture("/dependency", "broken separately", 1)
+    assert home()["change"]["run"] == unrelated_failure
+    assert [entry["run"] for entry in home()["previous_unverified"]] == [failure]
+    resolved = run_capture("/ready", 3, 0)
+    change = home()["change"]
+    assert (
+        change["run"],
+        change["field"],
+        change["verdict"],
+        change["unverified"],
+    ) == (
+        resolved,
+        "/quantity",
+        "PASS",
+        False,
+    )
+    assert [entry["run"] for entry in home()["previous_unverified"]] == [
+        unrelated_failure
+    ]
+
+    with desk.db:
+        desk.db.execute("DROP TABLE recent_findings")
+        desk.db.execute("PRAGMA user_version=1")
+    reopened = Workspace(desk.root)
+    try:
+        assert reopened.dispatch("/api/projects", {})[0]["change"] == change
+    finally:
+        reopened.close()
+
+
+def test_har_preview_resolves_ambiguity_and_keeps_private_data_out(desk):
+    contract = json.loads((EXAMPLES / "items.openapi.json").read_text())
+    response = contract["paths"]["/items/{id}"]["get"]["responses"]
+    for template, name in [
+        ("/records/{id}/details", "id"),
+        ("/records/archive/{kind}", "kind"),
+    ]:
+        contract["paths"][template] = {
+            "get": {
+                "responses": response,
+                "parameters": [
+                    {
+                        "name": name,
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string"},
+                    }
+                ],
+            }
+        }
+    project = desk.dispatch("/api/connect", {"document": json.dumps(contract)})
+    call = project_actions(desk, project["id"])
+    archive = json.loads((EXAMPLES / "items.har").read_text())
+    entries = archive["log"]["entries"]
+    entries[0]["request"].update(
+        url="https://alice:private-credential@example.test/items/private-item?access_token=secret-query"
+    )
+    entries[0]["response"]["headers"] = [
+        {"name": "Set-Cookie", "value": "private-cookie"}
+    ]
+    entries.append(
+        {
+            "request": {
+                "method": "GET",
+                "url": "https://example.test/records/archive/details",
+            },
+            "response": {
+                "status": 200,
+                "content": {
+                    "mimeType": "application/json",
+                    "text": '{"quantity":7,"password":"private-body"}',
+                },
+            },
+        }
+    )
+    document = json.dumps(archive)
+    with pytest.raises(InputError, match="HAR file"):
+        call("har-preview", document="{")
+    preview = call("har-preview", document=document)
+    assert [item["status"] for item in preview["exchanges"]] == [200, None, 200]
+    assert preview["exchanges"][2]["withheld"]
+    assert preview["exchanges"][2]["operations"] == [
+        "GET /records/archive/{kind}",
+        "GET /records/{id}/details",
+    ]
+    assert call("project")["cases"] == {}
+    with pytest.raises(InputError, match="confirm"):
+        call("har-import", document=document, ticket=preview["ticket"])
+    with pytest.raises(InputError, match="proposed operations"):
+        call(
+            "har-import",
+            document=document,
+            ticket=preview["ticket"],
+            consent=True,
+            choices={"3": "GET /missing"},
+        )
+    assert call("project")["cases"] == {}
+    choice = {"3": "GET /records/{id}/details"}
+    saved = call(
+        "har-import",
+        document=document,
+        ticket=preview["ticket"],
+        consent=True,
+        choices=choice,
+    )
+    assert saved == {"imported": 3}
+    assert call(
+        "har-import",
+        document=document,
+        ticket=preview["ticket"],
+        consent=True,
+        choices=choice,
+    ) == {"imported": 0}
+    cases = sorted(call("project")["cases"])
+    run = call("run", kind="suite", cases=cases)
+    assert finish(call, run)["exit_code"] == 2
+    result = call("review", run=run["id"])
+    assert result["raw"]["counts"]["PASS"] == 5
+    assert result["raw"]["counts"]["INCONCLUSIVE"] == 2
+    assert (
+        result["raw"]["cases"][0]["observation"]["acquired_at"]
+        == "2026-03-10T09:30:00.025000+00:00"
+    )
+    bundle = call("offline-export")["text"]
+    assert not any(
+        secret in bundle
+        for secret in [
+            "private-credential",
+            "private-item",
+            "secret-query",
+            "private-cookie",
+            "private-body",
+        ]
+    )
+    reopened = Workspace(desk.root)
+    try:
+        reopened_call = project_actions(reopened, project["id"])
+        assert sorted(reopened_call("project")["cases"]) == cases
+        assert reopened_call("review", run=run["id"])["raw"] == result["raw"]
+    finally:
+        reopened.close()
+
+
+def test_postman_import_uses_saved_examples_and_leaves_request_only_cases_incomplete(
+    desk,
+):
+    project = desk.dispatch(
+        "/api/connect", {"document": (EXAMPLES / "items.openapi.json").read_text()}
+    )
+    call = project_actions(desk, project["id"])
+    example = json.loads((EXAMPLES / "items.postman_collection.json").read_text())
+    item = example["item"][0]["item"][0]
+    item["event"] = [
+        {"listen": "prerequest", "script": {"exec": ["throw Error('script-marker')"]}}
+    ]
+    item["request"]["auth"] = {
+        "type": "bearer",
+        "bearer": [{"key": "token", "value": "private-credential"}],
+    }
+    item["response"][0]["originalRequest"] = {
+        "method": "GET",
+        "url": "https://example.test/items/from-example",
+    }
+    item["request"]["method"] = "POST"
+    document = json.dumps(example)
+    with pytest.raises(InputError, match="collection"):
+        call("postman-preview", document='{"item": []}')
+    preview = call("postman-preview", document=document)
+    assert [row["status"] for row in preview["exchanges"]] == [200, None]
+    assert all(row["operations"] == ["GET /items/{id}"] for row in preview["exchanges"])
+    assert not call("project")["cases"]
+    assert call(
+        "postman-import", document=document, ticket=preview["ticket"], consent=True
+    ) == {"imported": 2}
+    cases = sorted(call("project")["cases"])
+    run = call("run", kind="suite", cases=cases)
+    assert finish(call, run)["exit_code"] == 2
+    counts = call("review", run=run["id"])["raw"]["counts"]
+    assert (counts["PASS"], counts["INCONCLUSIVE"]) == (3, 1)
+    exported = call("offline-export")["text"]
+    assert not any(
+        private in exported
+        for private in ["script-marker", "private-credential", "from-example"]
+    )
+    reopened = Workspace(desk.root)
+    try:
+        assert (
+            sorted(project_actions(reopened, project["id"])("project")["cases"])
+            == cases
+        )
+    finally:
+        reopened.close()
+
+
 def test_resilience_editor_seed_measurement_assessment_correlation(desk, demo):
     origin, observations = demo
     project = desk.dispatch("/api/connect", {"address": origin + "/openapi.json"})
@@ -407,6 +729,41 @@ def test_resilience_editor_seed_measurement_assessment_correlation(desk, demo):
     with socket.socket() as client:
         assert client.connect_ex(("127.0.0.1", port)) != 0
 
+    failed_scenario = proxy.replace('outcome = "forward"', "outcome = 503")
+    call(
+        "resilience/proxy-start",
+        scenario=failed_scenario,
+        upstream=origin,
+        authorized=True,
+    )
+    event = until(ready)
+    observations["proxy"] = event["origin"]
+    _, failed = live(call, [case], use_proxy=True)
+    assert finish(call, failed)["exit_code"] == 1
+    call("resilience/proxy-link", run=failed["id"])
+    until(lambda: not call("resilience/proxy-status")["running"])
+    result = call("resilience/assess", scenario=failed_scenario, run=failed["id"])
+    assert json.loads(result["text"])["final_status"] == 503
+    assert json.loads(result["text"])["counts"]["FAIL"]
+
+    call("resilience/proxy-start", scenario=proxy, upstream=origin, authorized=True)
+    event = until(ready)
+    slow = next(
+        name
+        for name, value in call("project")["cases"].items()
+        if value["operation"] == "GET /slow"
+    )
+    _, interrupted = live(call, [slow], use_proxy=True)
+    until(lambda: "/slow" in observations["requests"])
+    assert call("cancel", run=interrupted["id"]) == {"cancelled": True}
+    call("resilience/proxy-stop")
+    assert finish(call, interrupted)["state"] == "cancelled"
+    with socket.socket() as client:
+        assert (
+            client.connect_ex(("127.0.0.1", int(event["origin"].rsplit(":", 1)[1])))
+            != 0
+        )
+
 
 def test_discovery_prefixed_docs_refresh_offline_import_and_v1(desk):
     contract = json.loads((EXAMPLES / "items.openapi.json").read_text())
@@ -427,7 +784,7 @@ def test_discovery_prefixed_docs_refresh_offline_import_and_v1(desk):
                 contract["info"]["version"] = status["version"]
                 data = json.dumps(contract)
             elif self.path == "/incompatible.json":
-                data = json.dumps({**contract, "openapi": "3.0.0"})
+                data = json.dumps({**contract, "openapi": "3.2.0"})
             else:
                 self.send_error(404)
                 return
@@ -440,7 +797,7 @@ def test_discovery_prefixed_docs_refresh_offline_import_and_v1(desk):
             pass
 
     with listening(Service) as origin:
-        with pytest.raises(InputError, match="Only OpenAPI 3.1.x"):
+        with pytest.raises(InputError, match="Only OpenAPI 3.0.x and 3.1.x"):
             desk.dispatch("/api/connect", {"address": origin + "/incompatible.json"})
         project = desk.dispatch("/api/connect", {"address": origin + "/prefix/guide"})
         assert project["schema_url"] == origin + "/prefix/schema.json"
@@ -522,3 +879,32 @@ def test_readonly_examples_and_report_do_not_create_projects_or_expose_raw_input
     assert opened["answer"]["title"] == "The recorded checks passed"
     assert "private-value" not in json.dumps(opened)
     assert desk.dispatch("/api/projects", {}) == []
+
+
+@pytest.mark.parametrize(
+    "verdict", ["PASS", "FAIL", "WARN", "SKIPPED", "INCONCLUSIVE", "ERROR"]
+)
+def test_share_summary_uses_typed_facts_for_each_outcome(desk, verdict):
+    raw = {
+        "schema_version": "1",
+        "case": "synthetic",
+        "operation": {"method": "GET", "path_template": "/items/{id}"},
+        "source": "imported_fixture",
+        "verdict": verdict,
+        "rule": "response.body.schema",
+        "expectation": "integer",
+        "reason": "Bearer supplied-secret reflected-private-body",
+        "field": "/quantity",
+        "observed_type": "string",
+        "observation": {"status": 200, "acquired_at": "2026-03-10T09:30:00Z"},
+    }
+    opened = desk.dispatch("/api/read-report", {"document": json.dumps(raw)})
+    lines = opened["share"]["lines"]
+    assert "Operation: GET /items/{id}" in lines
+    assert "Field: /quantity" in lines
+    assert "Expected: integer" in lines
+    assert any(line.startswith("Observed: HTTP 200, JSON string") for line in lines)
+    assert "Source: saved response" in lines
+    assert opened["share"]["acquired_at"] == "2026-03-10T09:30:00+00:00"
+    assert "supplied-secret" not in "\n".join(lines)
+    assert "reflected-private-body" not in "\n".join(lines)

@@ -1,0 +1,7 @@
+{
+  "interface": "endnext.rule/v1",
+  "id": "example.item-status",
+  "version": "1.0.0",
+  "kind": "http_status",
+  "status": 201
+}

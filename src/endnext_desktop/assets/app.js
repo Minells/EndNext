@@ -187,29 +187,44 @@ async function home(epoch) {
   const reports = node("details", {class: "details"}, node("summary", {}, "Open a saved result"),
     form({label: "Read result", pending: "Reading the report…", async run() {
       const file = reportFile.files[0];
-      const result = await inField(reportFile, async () => api("read-report", {document: await read(file)}));
+      let document;
+      const result = await inField(reportFile, async () => {
+        document = await read(file);
+        return api("read-report", {document});
+      });
       if (result && reportFile.isConnected) {
-        state.openReport = {result, title: file.name};
+        state.openReport = {result, title: file.name, document};
         location.hash = "report";
       }
     }}, fileFieldNode));
-  const recentRows = [];
   const recent = projects.length ? node("section", {class: "projects", "aria-labelledby": "recent-title"},
     node("h2", {id: "recent-title"}, "Recent projects"),
     projects.map(item => {
       const run = item.recent;
-      const title = node("strong", {class: "recent-answer"});
-      if (run?.has_evidence) recentRows.push({project: item.id, run: run.id, title});
+      const change = item.change;
+      const changeLabel = {FAIL: "Failure found", WARN: "Warning found", PASS: "Check now passes"};
       return node("article", {class: "project-row"},
         node("div", {}, node("h3", {}, node("a", {href: `#${item.id}/0`}, item.title)), item.origin ? code(item.origin) : "Offline project"),
-        run ? node("div", {class: "recent-run"}, title,
-          hint(`${caption(run.state)} · ${run.scope} · ${runDate.format(new Date(run.started))}`),
-          item.baseline ? hint(`Reference · ${item.baseline.slice(-6)}`) : null,
-          button("Latest run", () => go(item.id, "Runs", run.id)),
-          run.kind !== "import" ? button("Run again", () => {
-            state.repeat = run;
-            go(item.id);
-          }) : null) : null);
+        run ? node("div", {class: "recent-history"},
+          node("div", {class: "recent-run"},
+            run.headline ? node("strong", {}, run.headline) : null,
+            hint(`${caption(run.state)} · ${run.scope} · ${runDate.format(new Date(run.started))}`),
+            button("Latest run", () => go(item.id, "Runs", run.id)),
+            run.kind !== "import" ? button("Run again", () => {
+              state.repeat = run;
+              go(item.id);
+            }) : null),
+          change ? node("div", {class: "recent-change"},
+            node("p", {}, node("strong", {}, changeLabel[change.verdict]), " · ", code(change.operation),
+              change.field ? [" · ", code(change.field)] : null),
+            change.unverified ? hint("Not rechecked in the latest run.") : null,
+            node("p", {}, node("a", {href: `#${item.id}/1/${change.run}`}, "Open change evidence"), " · ",
+              node("time", {datetime: change.started}, runDate.format(new Date(change.started))))) : null,
+          item.previous_unverified.length ? node("details", {class: "recent-change"},
+            node("summary", {}, "Other findings to recheck"),
+            node("ul", {class: "plain-list"}, item.previous_unverified.map(previous =>
+              node("li", {}, node("a", {href: `#${item.id}/1/${previous.run}`}, previous.operation,
+                previous.field ? [" · ", code(previous.field)] : null))))) : null) : null);
     })) : null;
   if (epoch !== pageEpoch) return;
   view.replaceChildren(node("div", {class: "home"}, recent, node("section", {class: "connect", "aria-labelledby": "connect-title"},
@@ -217,26 +232,18 @@ async function home(epoch) {
     node("div", {class: "example-start"}, node("a", {href: "#example/regression"}, "Try an offline example"),
       hint("See what changed in a sample response. No setup required."))
   )));
-  // Read summaries one at a time and only for visible projects.
-  let queue = Promise.resolve();
-  const observer = new IntersectionObserver(entries => {
-    for (const entry of entries) {
-      if (!entry.isIntersecting) continue;
-      observer.unobserve(entry.target);
-      const row = recentRows.find(item => item.title === entry.target);
-      queue = queue.then(async () => {
-        if (!row.title.isConnected) return;
-        const answer = await api("review", {project: row.project, run: row.run, format: "headline"});
-        row.title.textContent = answer.title;
-      }).catch(() => { row.title.textContent = "Open the saved run to review its evidence."; });
-    }
-  });
-  recentRows.forEach(row => observer.observe(row.title));
-  state.stopRecent = () => observer.disconnect();
 }
 
-function answerPanel(answer, {scope = answer.scope, metadata = "", actions = []} = {}) {
-  const text = [answer.title, answer.context, scope, answer.limits, metadata, answer.next_step].filter(Boolean).join("\n");
+function answerPanel(answer, {share, scope = answer.scope, metadata = "", actions = [], run = null} = {}) {
+  const saved = run && !["running", "cancelling"].includes(run.state);
+  const proof = saved ? `endnext://result/${state.project.id}/${run.id}` : "";
+  const acquired = share.acquired_at ? `Response acquired: ${share.acquired_at}` : "Response acquisition date unavailable.";
+  const stored = run ? `${run.kind === "import" ? "Report imported" : "Run started"}: ${run.started}` : "";
+  const text = [
+    ...share.lines, acquired, stored, run ? `Run scope: ${run.scope}` : "",
+    proof ? `Local evidence: ${proof}\nFor another recipient, export Standalone HTML.` :
+      "Temporary result. Use the original report or a standalone HTML export to reopen it."
+  ].filter(Boolean).join("\n");
   const status = node("span", {role: "status"});
   const manual = node("div");
   const copy = button("Copy summary", async () => {
@@ -260,13 +267,17 @@ function answerPanel(answer, {scope = answer.scope, metadata = "", actions = []}
     node("div", {class: "case-actions"}, actions, copy, status), manual);
 }
 
-function readOnlyResult(result, title, scenario) {
+function readOnlyResult(result, title, scenario, document) {
   const scenarios = [["regression", "New problem"], ["existing", "Known problem"], ["incomplete", "Partial response"]];
   view.replaceChildren(node("div", {class: "reader"},
     node("a", {href: "#"}, "Back to projects"), heading(title, "h1"),
     scenario ? node("nav", {"aria-label": "Example outcomes", class: "tabs"}, scenarios.map(([key, label]) =>
       node("a", {href: "#example/" + key, "aria-current": key === scenario ? "page" : null}, label))) : null,
-    answerPanel(result.answer, {metadata: scenario ? "Offline example · compared with a sample reference" : "Opened from a saved report"}),
+    answerPanel(result.answer, {share: result.share,
+      metadata: scenario ? "Offline example · compared with a sample reference" : "Temporary result. Keep the report or save a standalone copy.",
+      actions: document ? [button("Download standalone HTML", event => work(event.currentTarget, "Preparing offline report…", async () => {
+        download(await api("read-report", {document, format: "html"}));
+      }))] : []}),
     heading("Case evidence"), result.cases.map(item =>
       node("details", {class: "evidence-case"}, node("summary", {}, pathLabel(item.operation), " · ", item.name),
         item.assertions.map(assertion => assertionRow(assertion, item.source))))));
@@ -538,6 +549,8 @@ function renderOperations() {
 }
 
 function caseLabel(name, operation) {
+  const imported = /^(har|postman)-[0-9a-f]{12}-(\d+)$/.exec(name);
+  if (imported) return `${imported[1] === "har" ? "HAR exchange" : "Postman request or example"} ${imported[2]} · ${operation}`;
   return /^live-[0-9a-f]{16}$/.test(name) ? `Check ${operation}` : name;
 }
 
@@ -545,8 +558,9 @@ function planCases(kind, names) {
   return kind === "suite" ? names.filter(name => state.cases[name]?.source === "fixture") : names;
 }
 
-async function preparePlan(kind, display, control, names = [...state.selected], isCurrent = () => true, excluded = 0) {
+async function preparePlan(kind, display, control, names = [...state.selected], isCurrent = () => true, excluded = 0, onMeasurement = null) {
   const request = Symbol();
+  const project = state.project.id;
   planRequests.set(display, request);
   const current = () => display.isConnected && planRequests.get(display) === request && isCurrent();
   await work(control, "Checking selection and budget…", async () => {
@@ -562,14 +576,17 @@ async function preparePlan(kind, display, control, names = [...state.selected], 
     const [proxyField, useProxy] = checkbox("Associate this request with the running resilience proxy");
     const proxy = kind === "scan" && plan.requests_planned === 1 ? await projectApi("resilience/proxy-status").catch(() => null) : null;
     if (!current()) return;
-    const formNode = form({label: kind === "scan" ? "Run selected cases" : "Run offline suite", pending: "Starting run…", async run() {
-      const run = await projectApi("run", {kind, cases: requested, authorized: kind === "scan" && approved.checked, use_proxy: useProxy.checked, ticket: plan.ticket});
-      go(state.project.id, "Runs", run.id);
+    const proxyReady = proxy?.running && proxy.events.some(event => event.event === "ready");
+    if (onMeasurement && !proxyReady) throw new Error("Choose one ready client request while the proxy is running.");
+    const formNode = form({label: onMeasurement ? "Measure client request" : kind === "scan" ? "Run selected cases" : "Run offline suite", pending: "Starting run…", async run() {
+      const run = await api("run", {project, kind, cases: requested, authorized: kind === "scan" && approved.checked, use_proxy: Boolean(onMeasurement) || useProxy.checked, ticket: plan.ticket});
+      if (onMeasurement) await onMeasurement(run);
+      else if (current()) go(project, "Runs", run.id);
     }},
     excluded ? hint(`${excluded} selected case${excluded === 1 ? " is" : "s are"} outside this ready-only run.`) : null,
     hint(`${plan.cases_planned} planned · ${plan.cases_skipped} skipped · ${plan.requests_planned}/${plan.request_budget} requests`),
     kind === "scan" ? authorization : null,
-    proxy?.running && proxy.events.some(event => event.event === "ready") ? proxyField : null,
+    !onMeasurement && proxyReady ? proxyField : null,
     node("ul", {class: "plain-list"}, plan.operations.flatMap(entry => entry.cases.map(item => {
       const configured = state.cases[item.name];
       const request = configured.source === "http" ? entry.operation.path_template.replace(/\{([^{}]+)\}/g, (_, name) => configured.path_parameters?.[name] ?? `{${name}}`) : "";
@@ -799,6 +816,7 @@ function assertionRow(assertion, origin) {
   return node("article", {class: "assertion"},
     node("div", {class: "assertion-title"}, node("strong", {"data-verdict": assertion.verdict}, assertion.verdict), code(assertion.rule)),
     origin ? hint(caption(origin)) : null,
+    assertion.provenance ? hint(assertion.provenance) : null,
     assertion.field ? node("div", {class: "field-path"}, code(assertion.field)) : null,
     node("dl", {class: "junction values"},
       node("div", {class: "contract-side"}, node("dt", {}, "Expected"), node("dd", {}, assertion.expectation || "—")),
@@ -897,7 +915,7 @@ async function loadReview(run, target) {
     const checkedOperations = state.project.operations.filter(item => recorded.get(item.key)?.executed).length;
     const comparison = result.model.comparison;
     const [exportField, exportType] = field("Export format", "select", {}, [
-      ["evidence", "Evidence JSON"], ["html", "Standalone HTML"], ["text", "Report text"], ["markdown", "Report Markdown"],
+      ["evidence", "Evidence JSON"], ["html", "Standalone HTML"], ["sarif", "SARIF"], ["text", "Report text"], ["markdown", "Report Markdown"],
       ...(comparison ? [["diff_json", "Comparison JSON"], ["diff_text", "Comparison text"], ["summary", "Comparison summary"]] : []),
       ...(result.observed ? [["observation", "Client observation JSON"]] : [])
     ].map(([value, label]) => option(value, label, "evidence")));
@@ -933,7 +951,7 @@ async function loadReview(run, target) {
     const scopeText = run.kind === "scan" && raw.schema_version !== "1" ?
       `Checks ran on ${checkedOperations} of ${projectOperations} current project operations.` : result.answer.scope;
     const rerun = result.answer.case && run.kind !== "import" ? runCase(result.answer.case, {class: "primary"}) : null;
-    replace(target, answerPanel(result.answer, {scope: scopeText, metadata, actions: [rerun]}),
+    replace(target, answerPanel(result.answer, {share: result.share, scope: scopeText, metadata, actions: [rerun], run}),
       node("div", {id: "single-plan", tabindex: "-1"}), findings, operationCoverage, execution,
       node("section", {}, heading("Case evidence", "h3"), filterField, items),
       node("details", {class: "details"}, node("summary", {}, "Run details"),
@@ -1017,17 +1035,11 @@ function runsView() {
   const previous = older[0];
   const suggestion = node("div");
   if (current?.state === "complete" && !state.project.baseline) {
-    const candidate = older.find(entry => entry.state === "complete" && entry.has_evidence &&
-      entry.kind === current.kind && entry.environment === current.environment && entry.prefix === current.prefix &&
-      entry.scope === current.scope && (entry.cases ?? []).length === (current.cases ?? []).length &&
-      (entry.cases ?? []).every(name => current.cases.includes(name)));
-    if (candidate) {
-      projectApi("reference-preview", {run: current.id, candidate: candidate.id}).then(({compared}) => {
-        if (suggestion.isConnected && compared > 0) suggestion.append(
-          hint(`Previous result with ${compared} comparable checks: ${runLabel(candidate)}`),
-          button("Use previous result as reference", event => work(event.currentTarget, "Saving reference…", () => setBaseline(candidate.id))));
-      }).catch(() => {});
-    }
+    projectApi("reference-suggestion", {run: current.id}).then(({compared, candidate}) => {
+      if (suggestion.isConnected && candidate) suggestion.append(
+        hint(`Previous result with ${compared} comparable checks: ${runLabel(candidate)}`),
+        button("Use previous result as reference", event => work(event.currentTarget, "Saving reference…", () => setBaseline(candidate.id))));
+    }).catch(() => {});
   }
   return node("div", {class: "runs-layout"}, detail,
     node("aside", {class: "run-tools", "aria-label": "Run history and baseline"},
@@ -1113,7 +1125,7 @@ function render() {
 async function refreshRuns() {
   if (!state.project) return;
   const identifier = state.project.id;
-  const runs = await projectApi("history");
+  const runs = await projectApi("history", {run: state.run});
   if (state.project?.id !== identifier) return;
   const previous = state.runs.find(run => run.id === state.run);
   state.runs = runs;
@@ -1131,17 +1143,18 @@ async function loadPage(focus = false) {
   const epoch = ++pageEpoch;
   clearTimeout(poll);
   const [id, tab, run] = location.hash.slice(1).split("/");
-  state.stopRecent?.();
-  state.stopRecent = null;
   if (id === "example" || id === "report") {
     state.project = null;
-    if (id === "report" && !state.openReport) { location.replace("#"); return; }
+    if (id === "report" && !state.openReport) {
+      showUnavailableResult("This temporary result has closed. Open its original report again or use the standalone HTML export.");
+      return;
+    }
     if (id === "example") {
       const scenario = tab || "regression";
       const result = await api("example", {scenario});
       if (epoch !== pageEpoch) return;
       readOnlyResult(result, "Offline example", scenario);
-    } else readOnlyResult(state.openReport.result, state.openReport.title);
+    } else readOnlyResult(state.openReport.result, state.openReport.title, null, state.openReport.document);
     if (focus) focusHeading();
     return;
   }
@@ -1151,7 +1164,14 @@ async function loadPage(focus = false) {
     if (focus && epoch === pageEpoch) focusHeading();
     return;
   }
-  const data = await api("project", {project: id});
+  let data;
+  try {
+    data = await api("project", {project: id, run});
+  } catch (error) {
+    if (!run || epoch !== pageEpoch) throw error;
+    showUnavailableResult(error.message);
+    return;
+  }
   if (epoch !== pageEpoch) return;
   if (state.project?.id !== id) {
     state.operation = data.project.operations[0]?.key ?? "";
@@ -1197,6 +1217,62 @@ async function loadPage(focus = false) {
       }
     }
   }
+}
+
+function showUnavailableResult(message) {
+  state.project = null;
+  replace(view, node("div", {class: "reader"}, heading("Result unavailable", "h1"), hint(message),
+    node("a", {href: "#"}, "Back to projects")));
+  focusHeading();
+}
+
+function trafficImport(kind) {
+  const isHar = kind === "har";
+  const label = isHar ? "HTTP archive (HAR)" : "Postman collection";
+  const itemName = isHar ? "archive" : "collection";
+  const [fileFieldNode, file] = fileField(label, isHar ? ".har,.json" : ".json");
+  file.required = true;
+  const preview = node("div");
+  file.addEventListener("change", () => preview.replaceChildren());
+  return node("section", {class: "panel"}, heading(isHar ? "Import HTTP archive" : "Import Postman collection"),
+    hint(isHar ? "Match captured responses to this project. EndNext reads the file without sending requests." :
+      "Match saved requests and examples to this project. Scripts and requests never run during import."),
+    form({label: isHar ? "Preview HAR" : "Preview collection", pending: `Reading the ${itemName}…`, async run() {
+      preview.replaceChildren();
+      const selectedFile = file.files[0];
+      let document;
+      const result = await inField(file, async () => {
+        document = await read(selectedFile);
+        return projectApi(`${kind}-preview`, {document});
+      });
+      if (!result || file.files[0] !== selectedFile || !preview.isConnected) return;
+      const choices = {};
+      const title = node("h3", {tabindex: -1}, isHar ? "Archive preview" : "Collection preview");
+      const rows = result.exchanges.map(item => {
+        let operation = hint("No matching operation in this project.");
+        if (item.operations.length === 1) operation = code(item.operations[0]);
+        if (item.operations.length > 1) {
+          const [choose, control] = field(`Operation for exchange ${item.number}`, "select", {}, [
+            option("", "Skip ambiguous exchange", ""), ...item.operations.map(key => option(key, key))
+          ]);
+          control.addEventListener("change", () => { choices[item.number] = control.value; });
+          operation = choose;
+        }
+        return node("li", {}, node("p", {}, `Exchange ${item.number} · ${item.method}`), operation,
+          hint(item.status == null ? "No saved response. You can attach one later." : `HTTP ${item.status} · ${
+            item.withheld ? "Sensitive body withheld" : item.body_state === "complete" ? "JSON response available" : caption(item.body_state) + " body"}`));
+      });
+      replace(preview, title, node("ol", {class: "import-preview"}, rows),
+        result.exchanges.some(item => item.operations.length) ?
+          form({label: `Save ${itemName} cases`, async run() {
+            const saved = await projectApi(`${kind}-import`, {document, ticket: result.ticket, consent: true, choices});
+            if (!preview.isConnected) return;
+            await loadPage();
+            message.textContent = `${saved.imported} ${itemName} cases saved.`;
+            focusHeading();
+          }}) : null);
+      title.focus();
+    }}, fileFieldNode), preview);
 }
 
 function offlineTools() {
@@ -1246,7 +1322,8 @@ function offlineTools() {
       }}, policyField),
       state.project.exceptions ? button("Export exception policy", () => download({
         text: state.project.exceptions, name: "endnext-exceptions.toml", type: "application/toml"
-      })) : null));
+      })) : null),
+    trafficImport("har"), trafficImport("postman"));
 }
 
 const resilienceContexts = new Map();
@@ -1281,7 +1358,7 @@ function resilienceView() {
     const result = node("div", {class: "tool-result"});
     const showResult = artifact => {
       context[mode + "Result"] = artifact;
-      replace(result, resilienceResult(artifact));
+      replace(result, artifact ? resilienceResult(artifact) : null);
     };
     const savedResult = context[mode + "Result"];
     if (savedResult) replace(result, resilienceResult(savedResult));
@@ -1303,7 +1380,10 @@ function resilienceView() {
   draw();
   if (!context.mode) {
     call("proxy-status").then(status => {
-      if (screen.isConnected && !context.mode && status.running) choose("measure");
+      if (screen.isConnected && !context.mode && status.running) {
+        context.scenarioSelection.measure ??= status.events.find(event => event.event === "ready")?.case;
+        choose("measure");
+      }
     }).catch(() => {});
   }
   return screen;
@@ -1526,17 +1606,65 @@ function measurementActions(call, context, project, runs, selected, showResult) 
   let status = null;
   let proxyTimer;
   let reviewedScenario;
+  let latestRuns = runs;
+  const readyEvent = () => status?.events.find(event => event.event === "ready");
+  const clientRun = () => latestRuns.find(run => run.proxy_run && run.proxy_run === readyEvent()?.run_id);
+  const inFlight = run => ["running", "cancelling"].includes(run?.state);
   const start = form({label: "Start proxy", pending: "Starting local proxy…", async run() {
     await call("proxy-start", {scenario: selected().text, upstream: upstream.value, port: Number(port.value), authorized: authorized.checked});
     authorized.checked = false;
     context.measurementLinked = false;
+    context.clientRun = "";
+    context.measurementRun = "";
+    context.scanRun = "";
+    context.assessment = "";
+    showResult(null);
+    replace(clientPlan);
+    runSelect.value = "";
+    scanRun.value = "";
     await refreshProxy();
-  }}, upstreamField, node("details", {}, node("summary", {}, "Advanced"), portField), authField, next);
+  }}, upstreamField, node("details", {}, node("summary", {}, "Advanced"), portField), authField);
   const stop = button("Stop proxy", event => work(event.currentTarget, "Stopping proxy…", async () => {
     await call("proxy-stop");
     await refreshProxy();
   }));
-  const proxyTools = node("section", {class: "panel"}, heading("Start the measurement proxy", "h3"), start, connection, stop);
+  const proxyTools = node("section", {class: "panel"}, heading("Start the measurement proxy", "h3"), next, start, connection, stop);
+
+  const inventory = new Map(project.operations.map(item => [item.key, item]));
+  const clients = Object.values(state.cases).filter(item => item.source === "http" &&
+    inventory.has(item.operation) && prerequisite(item, inventory.get(item.operation)).ready);
+  const defaultClient = clients.some(item => item.name === context.clientCase) ? context.clientCase :
+    clients.length === 1 ? clients[0].name : "";
+  const [clientField, clientSelect] = field("Client request", "select", {}, [
+    option("", "Choose a ready GET case", defaultClient),
+    ...clients.map(item => option(item.name, caseLabel(item.name, item.operation), defaultClient))
+  ]);
+  const clientPlan = node("div", {tabindex: -1});
+  const clientProgress = node("p", {role: "status", class: "quiet"});
+  const reviewClient = button("Review client request", event => {
+    const name = clientSelect.value;
+    return preparePlan("scan", clientPlan, event.currentTarget, [name],
+      () => clientSelect.value === name && Boolean(status?.running), 0, async run => {
+        context.clientRun = run.id;
+        replace(clientPlan);
+        if (connection.isConnected) await refreshProxy();
+      });
+  });
+  clientSelect.addEventListener("change", () => {
+    context.clientCase = clientSelect.value;
+    replace(clientPlan);
+    update();
+  });
+  const cancel = button("Cancel measurement", event => work(event.currentTarget, "Cancelling measurement…", async () => {
+    const run = clientRun();
+    if (inFlight(run)) await api("cancel", {project: project.id, run: run.id});
+    await call("proxy-stop");
+    await refreshProxy();
+  }));
+  const clientTools = node("section", {class: "panel"}, heading("Send a client request", "h3"),
+    clients.length ? [clientField, reviewClient] : node("p", {},
+      node("a", {href: `#${project.id}/0`}, "Prepare a client request in Operations")),
+    clientPlan, clientProgress, cancel);
 
   const [traceField, trace] = fileField("Saved proxy trace", ".jsonl");
   const [observationField, observation] = fileField("Client observation", ".json");
@@ -1558,7 +1686,7 @@ function measurementActions(call, context, project, runs, selected, showResult) 
   runSelect.addEventListener("change", () => {
     context.measurementRun = runSelect.value;
     context.measurementLinked = false;
-    if (!context.scanRun || scans.some(run => run.id === runSelect.value)) {
+    if (!context.scanRun || latestRuns.some(run => run.id === runSelect.value && run.has_evidence)) {
       scanRun.value = runSelect.value;
       context.scanRun = scanRun.value;
     }
@@ -1591,26 +1719,50 @@ function measurementActions(call, context, project, runs, selected, showResult) 
   const traceDownload = button("Download proxy trace", event => work(event.currentTarget, "Reading trace…", async () => {
     download(await call("proxy-trace"));
   }));
+
+  function offerRuns() {
+    const run = clientRun();
+    const observations = latestRuns.filter(item => item.kind === "scan" && item.has_observation);
+    const evidence = latestRuns.filter(item => item.kind === "scan" && item.has_evidence);
+    const chosen = context.measurementRun || (run?.has_observation ? run.id : "") ||
+      (!status?.running && observations.length === 1 ? observations[0].id : "");
+    const chosenScan = context.scanRun || (evidence.some(item => item.id === chosen) ? chosen : "");
+    replace(runSelect, option("", "Choose a measured run", chosen), ...observations.map(item => option(item.id, runLabel(item), chosen)));
+    replace(scanRun, option("", "Choose scan evidence", chosenScan), ...evidence.map(item => option(item.id, runLabel(item), chosenScan)));
+  }
+
   function update() {
     const scenario = selected();
     if (reviewedScenario !== scenario?.text) {
       reviewedScenario = scenario?.text;
       authorized.checked = false;
     }
-    const ready = status?.events.some(event => event.event === "ready");
+    const ready = readyEvent();
     const running = status?.running;
+    const run = clientRun();
+    const measuring = inFlight(run);
     const haveMeasurement = Boolean(runSelect.value || observation.files[0]);
     stop.hidden = !running;
     start.hidden = Boolean(running);
     start.querySelector("[type=submit]").disabled = !selected() || status == null;
-    next.textContent = !selected() ? "Choose a scenario before starting a proxy." : "";
+    next.textContent = !selected() && !ready ? "Choose a scenario before starting a proxy." : "";
+    clientTools.hidden = !ready;
+    clientField.hidden = !running || measuring || Boolean(run?.has_observation);
+    reviewClient.hidden = clientField.hidden;
+    reviewClient.disabled = !clientSelect.value || measuring;
+    clientPlan.hidden = !running || measuring;
+    cancel.hidden = !measuring;
+    clientProgress.textContent = measuring ? "Client request in progress. You can return to this screen." :
+      run?.has_observation ? "Client measurement is ready to link." :
+      run ? "The client request ended without a measurement. Review the run or start a new proxy." : "";
     link.disabled = !haveMeasurement || !running || !ready || context.measurementLinked;
     assess.disabled = !selected() || !haveMeasurement || !(trace.files[0] || (ready && !running));
     traceDownload.hidden = !ready;
     correlate.disabled = !(context.assessment || assessmentFile.files[0]) || !(scanRun.value || scan.files[0]);
-    availability.textContent = !haveMeasurement ? "Measure a request in Operations or import a client observation." :
+    availability.textContent = !haveMeasurement ? "Send a client request above or import a saved observation." :
       running ? (context.measurementLinked ? "Waiting for the proxy to finish." : "Link the measurement to finish the proxy trace.") :
-      assess.disabled ? "Choose the matching scenario and a saved proxy trace." : "The measurement can be assessed.";
+      assess.disabled ? "Choose the matching scenario and a saved proxy trace." :
+      context.assessment ? "Review the assessment or correlate it with the client run." : "Assess the recorded measurement.";
     correlateHint.textContent = correlate.disabled ? "Select scan evidence and complete or import a proxy assessment." : "";
   }
   async function refreshProxy() {
@@ -1619,17 +1771,24 @@ function measurementActions(call, context, project, runs, selected, showResult) 
     if (!connection.isConnected) return;
     const changed = JSON.stringify(status) !== JSON.stringify(latest);
     status = latest;
-    const ready = status.events.find(event => event.event === "ready");
+    context.measurementLinked = Boolean(status.linked);
+    const ready = readyEvent();
+    const observed = clientRun();
+    if (inFlight(observed) || (context.clientRun && !latestRuns.some(item => item.id === context.clientRun))) {
+      latestRuns = await api("history", {project: project.id});
+      if (!connection.isConnected) return;
+      offerRuns();
+    } else if (changed) offerRuns();
     const finished = status.events.find(event => event.event === "finished");
     const attempts = status.events.filter(event => event.event === "step");
     if (changed) replace(connection, node("p", {class: "proxy-label", role: "status"}, status.running ? (ready ? "Proxy running" : "Waiting for proxy") :
       finished ? `Proxy stopped · ${caption(finished.reason)}` : "Proxy stopped"),
       ready && status.running ? node("p", {}, code(ready.origin + "/dependency"), node("span", {class: "quiet"}, " · ", code(ready.case))) : null,
-      ready && status.running ? hint("Use this as the client’s dependency URL. In Operations, review one live case and associate the request with the proxy.") : null,
-      ready && status.running ? node("a", {href: `#${project.id}/0`}, "Open Operations") : null,
+      ready ? hint(`Authorized upstream · GET ${status.upstream}/dependency`) : null,
+      ready && status.running ? hint("Set the client’s dependency URL to the proxy address above, then review the client request.") : null,
       attempts.length ? node("ol", {}, attempts.map(event => node("li", {}, `${event.status ?? event.outcome} · ${event.elapsed_ms} ms`))) : null);
     update();
-    if (status.running) proxyTimer = setTimeout(checkProxy, 550);
+    if (status.running || inFlight(clientRun())) proxyTimer = setTimeout(checkProxy, 550);
   }
   function checkProxy() {
     if (connection.isConnected) refreshProxy().catch(error => {
@@ -1639,7 +1798,7 @@ function measurementActions(call, context, project, runs, selected, showResult) 
     });
   }
   setTimeout(checkProxy, 0);
-  return {content: [proxyTools,
+  return {content: [proxyTools, clientTools,
     node("section", {class: "panel"}, heading("Evaluate client evidence", "h3"), runField, availability,
       node("div", {class: "case-actions"}, link, assess, traceDownload), external),
     node("section", {class: "panel"}, heading("Correlate with a scan", "h3"), scanRunField, correlateHint, correlate)], update};

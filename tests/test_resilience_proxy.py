@@ -306,3 +306,27 @@ def test_proxy_emits_incomplete_summary_on_interrupt(ignore_sigint):
         process.send_signal(signal.SIGINT)
         (finished,) = _finish(process, 2)
     assert finished["reason"] == "interrupted" and finished["attempts"] == 0
+
+
+def test_proxy_keeps_an_interrupt_caught_by_the_readiness_emitter():
+    scenario = Scenario.load(SCENARIO, allow_forward=True)
+    events = []
+
+    def emit(event):
+        events.append(event)
+        if event["event"] == "ready":
+            with pytest.raises(KeyboardInterrupt):
+                signal.raise_signal(signal.SIGINT)
+
+    assert (
+        serve_proxy(
+            scenario,
+            upstream="http://127.0.0.1:8767",
+            authorized=True,
+            port=0,
+            emit=emit,
+        )
+        == 2
+    )
+    assert events[-1]["reason"] == "interrupted"
+    assert events[-1]["attempts"] == 0

@@ -2,8 +2,9 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const {spawn} = require("node:child_process");
+const {execFileSync, spawn} = require("node:child_process");
 const fs = require("node:fs");
+const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const {once} = require("node:events");
@@ -119,7 +120,8 @@ async function verifyGuidedHome(page) {
   await page.getByRole("button", {name: "Read result"}).click();
   await visible(page.getByText("Unsupported EndNext report schema version."));
   await upload({schema_version: "1", case: "saved", operation: {method: "GET", path_template: "/item"},
-    source: "imported_fixture", rule: "response.body.schema", verdict: "FAIL", reason: "Wrong type",
+    source: "imported_fixture", rule: "response.body.schema", verdict: "FAIL", reason: "Wrong type Bearer PRIVATE_CREDENTIAL",
+    observation: {status: 200, acquired_at: "2026-03-10T09:30:00Z"},
     observed_type: "string", expectation: "integer", field: "/quantity", raw_body: "PRIVATE_BODY"});
   await page.getByRole("button", {name: "Read result"}).click();
   await visible(summary.getByRole("heading", {name: /^Failed check.*quantity/}));
@@ -127,7 +129,9 @@ async function verifyGuidedHome(page) {
   await summary.getByRole("button", {name: "Copy summary"}).click();
   const manual = summary.getByLabel("Summary to copy");
   assert.match(await manual.inputValue(), /saved response/);
-  assert.doesNotMatch(await manual.inputValue(), /PRIVATE_BODY/);
+  assert.match(await manual.inputValue(), /Response acquired: 2026-03-10T09:30:00\+00:00/);
+  assert.match(await manual.inputValue(), /Temporary result/);
+  assert.doesNotMatch(await manual.inputValue(), /PRIVATE_BODY|PRIVATE_CREDENTIAL|endnext:\/\//);
   await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {configurable: true,
     value: {writeText: async text => { window.copiedSummary = text; }}}));
   await summary.getByRole("button", {name: "Copy summary"}).click();
@@ -198,6 +202,16 @@ async function flow(engine, service) {
     await visible(page.getByText("new failure", {exact: false}).first());
     await visible(page.getByText("/quantity", {exact: true}).first());
     await visible(page.getByText("The schema expects integer. The observed JSON type is string.", {exact: true}).first());
+    const regressionRoute = new URL(page.url()).hash;
+    await page.getByRole("link", {name: "Projects", exact: true}).click();
+    const recentChange = page.locator(".recent-change");
+    await visible(recentChange.getByText("Failure found", {exact: true}));
+    await visible(recentChange.getByText("/quantity", {exact: true}));
+    const proof = recentChange.getByRole("link", {name: "Open change evidence"});
+    assert.equal(await proof.getAttribute("href"), regressionRoute);
+    await proof.focus();
+    await proof.press("Enter");
+    await visible(page.getByRole("heading", {name: "Case evidence"}));
     await accessibility(page);
     for (const width of [375, 768, 1440]) {
       await page.setViewportSize({width, height: width === 375 ? 800 : 900});
@@ -242,6 +256,38 @@ async function flow(engine, service) {
     await visible(exported.getByText("/quantity", {exact: true}).first());
     await offline.close();
 
+    const copied = page.getByRole("region", {name: "Verification summary"});
+    await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {configurable: true, value: undefined}));
+    await copied.getByRole("button", {name: "Copy summary"}).click();
+    const summary = await copied.getByLabel("Summary to copy").inputValue();
+    assert.match(summary, /Response acquired:/);
+    assert.match(summary, /Field: \/quantity/);
+    assert.match(summary, /Expected: integer/);
+    assert.match(summary, /Observed: HTTP 200, JSON string/);
+    const localLink = summary.match(/endnext:\/\/result\/[a-f0-9]+\/[a-f0-9]+/)[0];
+    const port = Number(new URL(desktop.url).port);
+    await stop(desktop.proc);
+    const reserved = net.createServer();
+    await new Promise((resolve, reject) => reserved.once("error", reject).listen(port, "127.0.0.1", resolve));
+    try {
+      desktop = await start(data);
+      assert.notEqual(new URL(desktop.url).port, String(port));
+      const linkTarget = execFileSync(python, ["-I", "-c",
+        "import sys; from endnext_desktop import server; server._open = print; sys.exit(server.main(sys.argv[1:]))",
+        "--open-result", localLink], {env: {...process.env, ENDNEXT_DATA_DIR: data, ENDNEXT_NO_BROWSER: "0"}}).toString().trim();
+      assert.equal(linkTarget, desktop.url + "/" + regressionRoute);
+      await page.goto(linkTarget);
+      await visible(page.getByRole("heading", {name: "Case evidence"}));
+      await visible(page.getByText("/quantity", {exact: true}).first());
+      await page.goto(linkTarget.replace(/#[a-f0-9]{32}\//, "#" + "0".repeat(32) + "/"));
+      await visible(page.getByRole("heading", {name: "Result unavailable"}));
+      await visible(page.getByRole("link", {name: "Back to projects"}));
+      await page.goto(linkTarget);
+      await visible(page.getByRole("heading", {name: "Case evidence"}));
+    } finally {
+      await new Promise(resolve => reserved.close(resolve));
+    }
+
     await page.getByRole("button", {name: "Review single-case rerun"}).first().click();
     await page.getByRole("checkbox", {name: /I authorize/}).check();
     await page.getByRole("button", {name: "Run selected cases"}).click();
@@ -253,6 +299,8 @@ async function flow(engine, service) {
     await verifyPostCapture(page);
     await verifyOfflineAndResilience(page, desktop.url, engine.name());
     await verifyComparisonStates(page, desktop.url);
+    await verifyTrafficImport(page, desktop.url, "har");
+    await verifyTrafficImport(page, desktop.url, "postman");
     await verifyMeasured(page, desktop.url, engine.name());
     await verifyPerformance(page, engine.name());
     assert.deepEqual(browserErrors, []);
@@ -271,7 +319,7 @@ async function verifyConnectionRecovery(page, service) {
   };
   const previous = service + "/incompatible.json";
   await connect(page, previous);
-  await visible(page.getByText(/Only OpenAPI 3.1/));
+  await visible(page.getByText(/Only OpenAPI 3.0.x and 3.1.x/));
   assert.equal(await page.getByLabel("Local service URL").getAttribute("aria-invalid"), "true");
   await page.getByRole("button", {name: "Use explicit schema URL"}).click();
   const schema = page.getByLabel("OpenAPI schema URL");
@@ -596,6 +644,53 @@ async function verifyComparisonStates(page, url) {
   await visible(page.getByText("This v1 report has no operation coverage.", {exact: true}));
   await visible(page.getByText("No comparable checks", {exact: true}));
   await visible(page.getByText("Comparison incomplete", {exact: true}));
+
+  const findings = ["price", "quantity", "revision"].map((field, index) => ({
+    rule: "response.body.schema", verdict: "FAIL", field: "/" + field,
+    expectation: "integer", observed_type: "string", reason: "Synthetic evidence",
+    constraint: String(index).repeat(64),
+  }));
+  const multi = {schema_version: "3", cases: [{case: "same-case",
+    operation: {method: "GET", path_template: "/items/{id}"},
+    source: {kind: "imported_fixture"}, assertions: findings}],
+    counts: {ERROR: 0, INCONCLUSIVE: 0, FAIL: 3, WARN: 0, PASS: 0, SKIPPED: 0}};
+  await page.getByText("Import evidence", {exact: true}).click();
+  await page.getByLabel("Saved evidence report").setInputFiles(jsonFile("findings.json", multi));
+  await page.getByRole("button", {name: "Import report", exact: true}).click();
+  await visible(page.getByRole("region", {name: "Verification summary"}).getByText(/2 other schema problems/));
+  await visible(page.getByText("2 new failures · 1 existing failure", {exact: true}));
+  await page.getByText("Export evidence", {exact: true}).click();
+  await page.getByLabel("Export format").selectOption("sarif");
+  const pendingSarif = page.waitForEvent("download");
+  await page.getByRole("button", {name: "Download export"}).click();
+  const sarifFile = path.join(scratch, "findings.sarif");
+  await (await pendingSarif).saveAs(sarifFile);
+  const [results] = JSON.parse(fs.readFileSync(sarifFile)).runs;
+  assert.deepEqual(results.results.map(result => result.properties.field).sort(), ["/price", "/quantity", "/revision"]);
+  assert.equal(new Set(results.results.map(result => result.fingerprints["endnext/v1"])).size, 3);
+}
+
+async function verifyTrafficImport(page, url, format) {
+  const har = format === "har";
+  await page.goto(url);
+  await page.getByText("Import OpenAPI file", {exact: true}).click();
+  await page.getByLabel("OpenAPI file", {exact: true}).setInputFiles(
+    path.join(root, har ? "examples/items.openapi.json" : "examples/items.openapi30.json"));
+  await page.getByRole("button", {name: "Import OpenAPI", exact: true}).click();
+  const nav = page.getByRole("navigation", {name: "Project"});
+  await nav.getByRole("link", {name: "Import / Export"}).click();
+  await page.getByLabel(har ? "HTTP archive (HAR)" : "Postman collection", {exact: true}).setInputFiles(
+    path.join(root, har ? "examples/items.har" : "examples/items.postman_collection.json"));
+  await page.getByRole("button", {name: har ? "Preview HAR" : "Preview collection"}).click();
+  await visible(page.getByText("HTTP 200 · JSON response available"));
+  await visible(page.getByText("No saved response. You can attach one later."));
+  await page.getByRole("button", {name: har ? "Save archive cases" : "Save collection cases"}).click();
+  await visible(page.getByText(har ? "2 archive cases saved." : "2 collection cases saved."));
+  await nav.getByRole("link", {name: "Operations", exact: true}).click();
+  await page.getByRole("button", {name: "Review offline suite"}).click();
+  await page.getByRole("button", {name: "Run offline suite", exact: true}).click();
+  await visible(page.getByRole("heading", {name: "Some checks still need evidence"}));
+  await visible(page.getByText("PASS 3", {exact: true}));
 }
 
 async function verifyMeasured(page, url, engine) {
@@ -623,15 +718,16 @@ async function verifyMeasured(page, url, engine) {
     };
     const proxy = await start();
     fs.writeFileSync(dependency, proxy);
-    await page.getByRole("link", {name: "Open Operations", exact: true}).click();
-    await page.getByRole("button", {name: "GET /verify-dependency Ready to review", exact: true}).click();
-    await page.getByRole("button", {name: "Review this case", exact: true}).click();
+    await page.getByLabel("Client request", {exact: true}).selectOption({label: "Check GET /verify-dependency"});
+    await page.getByRole("button", {name: "Review client request", exact: true}).click();
     await page.getByRole("checkbox", {name: /I authorize the listed GET/}).check();
-    await page.getByRole("checkbox", {name: /Associate this request/}).check();
-    await page.getByRole("button", {name: "Run selected cases"}).click();
-    await visible(page.getByRole("heading", {name: "Case evidence"}));
+    await page.getByRole("button", {name: "Measure client request"}).click();
+    await visible(page.getByText(/Client request in progress|Client measurement is ready to link/));
+    await link("Operations").click();
     await link("Resilience").click();
     await visible(page.getByRole("button", {name: "Stop proxy"}));
+    await visible(page.getByText("Client measurement is ready to link."));
+    await visible(page.getByText(`Authorized upstream · GET ${upstream}/dependency`, {exact: true}));
     assert.ok(await page.getByLabel("Measurement from a run").inputValue(), "proposes the only measured run");
     await page.getByText("Import existing evidence", {exact: true}).click();
     const file = page.getByLabel("Client observation");

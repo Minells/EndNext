@@ -6,7 +6,7 @@
   </picture>
 </h1>
 
-<p align="center"><strong>Open-source API verification for OpenAPI 3.1.</strong></p>
+<p align="center"><strong>Open-source API verification for OpenAPI 3.0 and 3.1.</strong></p>
 
 <p align="center">
   Validate captured JSON responses, run scoped checks against local services,<br>
@@ -52,10 +52,10 @@ resilience workflows, build instructions, and acceptance evidence.
 ## How it works
 
 ```text
-OpenAPI 3.1 contract + saved response         → check → JSON evidence
-OpenAPI 3.1 contract + TOML suite             → suite → JSON evidence
-OpenAPI 3.1 contract + TOML plan              → plan  → cases and request budget
-OpenAPI 3.1 contract + authorized local suite → scan  → JSON evidence
+OpenAPI contract + saved response         → check → JSON evidence
+OpenAPI contract + TOML suite             → suite → JSON evidence
+OpenAPI contract + TOML plan              → plan  → cases and request budget
+OpenAPI contract + authorized local suite → scan  → JSON evidence
 TOML dependency scenario → resilience → simulated HTTP evidence
 
 Saved evidence              → report → terminal or Markdown
@@ -409,12 +409,13 @@ structured output. Terminal and Markdown output are intended for people.
 For commands that write JSON, a finding or an incomplete run can still produce
 evidence. Check the exit code as well as the output before using it as a baseline.
 
-`report` and `diff` read evidence reports with `schema_version` `"1"` or `"2"`.
-You can compare a saved v1 baseline directly with v2 evidence. V1 records can
+`report` and `diff` read evidence reports with `schema_version` `"1"`, `"2"`, or `"3"`.
+You can compare a saved v1 or v2 baseline with v3 evidence. V1 records can
 carry a single assertion, and the reader derives counts from the assertions
 present. V2 records carry `assertions` arrays and aggregate `counts` that must
-match those arrays. Both versions support an individual case or a `cases`
-array. The JSON emitted by `diff` has its own schema (`baseline_diff`, version
+match those arrays. V3 adds schema finding identity and truncation metadata.
+The engine records up to 32 distinct schema findings per response. All versions
+support an individual case or a `cases` array. The JSON emitted by `diff` has its own schema (`baseline_diff`, version
 `"1"`). Save the original evidence files for future comparisons. The comparison
 exposes `blocking_regressions` and `incomplete_verification` independently.
 Both can be true when the exit code is `1`. A comparison with incomplete
@@ -422,7 +423,9 @@ selected operation coverage exits with `2` when no regression blocks.
 Reports produced before operation coverage was added still compare using
 their saved assertions.
 
-The same finding has the same fingerprint across compatible report versions.
+Legacy findings retain their fingerprints. Individual v3 schema findings add
+the constraint identity to their fingerprint. The comparison recognizes a
+legacy schema finding by its location when there is a unique match.
 `diff` and `correlate` use `sha256:` followed by the lowercase SHA-256 hex digest
 of a compact JSON array with non-ASCII characters escaped. In order, its fields
 are the uppercased HTTP method, exact path template, case name, source kind,
@@ -430,6 +433,38 @@ rule identifier, and field location. A nonempty authentication profile name is
 appended when present. An absent field is JSON `null`, and the root JSON pointer
 is the empty string. Operation IDs, fixture filenames, run IDs, assertion
 order, verdicts, and message text are outside the fingerprint.
+
+### Optional extensions
+
+See the [extension examples](docs/EXTENSIONS.md) for optional explanations,
+declarative rules, offline GraphQL and gRPC, telemetry linkage, and local
+sharing.
+
+### Export SARIF for review
+
+In EndNext Desktop, choose **Runs**, open a result and select **SARIF** under
+**Export evidence**. From the CLI, `endnext report current.json --format sarif`
+writes a SARIF 2.1.0 report to stdout. Add `--baseline baseline.json` and, when
+applicable, `--exceptions exceptions.toml` to include comparison and exception
+metadata. The export returns `0` when it writes a valid report. `endnext diff`
+continues to provide the comparison gate. EndNext gives each finding the same
+fingerprint used by the comparison. API evidence carries the operation and
+origin. Physical file and line annotations require an available source map.
+
+In GitHub Actions, generate and upload the SARIF with the installed EndNext CLI
+after collecting your report and before invoking the comparison gate.
+
+```yaml
+- name: Export EndNext SARIF
+  run: endnext report current.json --format sarif --baseline baseline.json > endnext.sarif
+- name: Upload EndNext SARIF artifact
+  uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+  with:
+    name: endnext-sarif
+    path: endnext.sarif
+```
+
+The artifact conforms to [OASIS SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/os/schemas/sarif-schema-2.1.0.json).
 
 ### Run the comparison in GitHub Actions
 
