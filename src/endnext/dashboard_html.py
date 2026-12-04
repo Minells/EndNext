@@ -201,6 +201,7 @@ def _assertion(evidence: Evidence) -> str:
     metadata = (
         _meta("Case", case.name)
         + _meta("Rule", assertion.rule)
+        + _meta("Rule provenance", assertion.provenance)
         + _meta("Source", case.source)
         + _meta("Fixture", case.fixture)
         + _meta("Auth profile", case.auth_profile)

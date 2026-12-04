@@ -39,6 +39,8 @@ def _result(
         properties["field"] = assertion.field
     if assertion.truncated:
         properties["schemaFindingsTruncated"] = True
+    if assertion.provenance:
+        properties["ruleProvenance"] = assertion.provenance
     result: JsonObject = {
         "ruleId": key.rule,
         "level": level,

@@ -15,8 +15,7 @@ from endnext.exceptions import load_exceptions
 from endnext.inputs import MAX_BYTES, InputError, decode_json
 from endnext.reporting import SavedReport, render
 from endnext.sarif import render_sarif
-
-from .sharing import summary
+from endnext.share import summary
 
 
 def saved_report(blob: bytes) -> SavedReport:

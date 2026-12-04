@@ -53,6 +53,7 @@ class Assertion:
     observed_type: str | None = None
     constraint: str | None = None
     truncated: bool = False
+    provenance: str | None = None
 
     def to_report(self) -> dict[str, object]:
         document = asdict(self)
@@ -60,6 +61,8 @@ class Assertion:
             del document["constraint"]
         if not self.truncated:
             del document["truncated"]
+        if self.provenance is None:
+            del document["provenance"]
         return document
 
 

@@ -20,6 +20,7 @@ from .dashboard import load_dashboard, publish_dashboard
 from .dashboard_html import render_dashboard
 from .evidence import Assertion, Inventory, Operation, counts, report_version
 from .exceptions import load_exceptions
+from .explain import explain
 from .inputs import InputError
 from .planner import Plan, PlanConfig, build_plan
 from .policy import Target
@@ -35,6 +36,7 @@ from .resilience_evidence import (
 )
 from .resilience_proxy import serve_proxy
 from .resilience_scenario import materialize_scenario
+from .rule_plugin import apply_rule, disable_rule, install_rule
 from .sarif import render_sarif
 from .scan import ScanRun, scan
 from .suite import run_suite
@@ -166,6 +168,34 @@ def main(argv: list[str] | None = None) -> int:
     report_command.add_argument(
         "--exceptions", type=Path, help="Finding exceptions for SARIF"
     )
+    explanation = commands.add_parser(
+        "explain", help="Preview a sanitized explanation or ask a local model."
+    )
+    explanation.add_argument("current", type=Path, help="Saved evidence report")
+    explanation.add_argument("--baseline", type=Path, help="Optional saved reference")
+    explanation.add_argument(
+        "--case", default="", help="Select a case instead of the leading problem"
+    )
+    explanation.add_argument("--provider", default="", help="Local Ollama HTTP origin")
+    explanation.add_argument("--model", default="", help="Installed provider model")
+    explanation.add_argument(
+        "--send", action="store_true", help="Send the previewed, sanitized facts"
+    )
+    plugin = commands.add_parser(
+        "plugin", help="Install and apply optional offline rules."
+    )
+    plugin.add_argument(
+        "--store",
+        type=Path,
+        default=Path.home() / ".endnext" / "rules",
+        help="Directory for installed declarative rules",
+    )
+    plugin_actions = plugin.add_subparsers(dest="plugin_action", required=True)
+    plugin_actions.add_parser("install").add_argument("file", type=Path)
+    plugin_actions.add_parser("disable").add_argument("name")
+    apply_plugin = plugin_actions.add_parser("apply")
+    apply_plugin.add_argument("name")
+    apply_plugin.add_argument("current", type=Path)
     dashboard = commands.add_parser(
         "dashboard",
         help="Generate a standalone HTML review of saved evidence.",
@@ -213,6 +243,34 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        if args.command == "plugin":
+            if args.plugin_action == "install":
+                print(f"Installed {install_rule(args.store, args.file)}.")
+                return 0
+            if args.plugin_action == "disable":
+                disable_rule(args.store, args.name)
+                print("Rule disabled.")
+                return 0
+            payload, code = apply_rule(
+                args.store, args.name, args.current, engine_version
+            )
+            print(payload)
+            return code
+        if args.command == "explain":
+            print(
+                json.dumps(
+                    explain(
+                        args.current,
+                        args.baseline,
+                        args.case,
+                        args.provider,
+                        args.model,
+                        args.send,
+                    ),
+                    indent=2,
+                )
+            )
+            return 0
         if args.command == "correlate":
             joined = correlate(args.scan_report, args.resilience_report)
             print(render_correlation(joined, output_format=args.format))

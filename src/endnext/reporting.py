@@ -94,6 +94,7 @@ def _assertion(obj: JsonObject, version: Json) -> Assertion:
         raise InputError("The report contains an unknown verdict.")
     field = obj.get("field")
     observed_type = obj.get("observed_type")
+    provenance = obj.get("provenance")
     rule = _text(obj.get("rule"))
     constraint = obj.get("constraint") if version == "3" else None
     truncated = obj.get("truncated", False) if version == "3" else False
@@ -121,6 +122,7 @@ def _assertion(obj: JsonObject, version: Json) -> Assertion:
         observed_type if isinstance(observed_type, str) else None,
         constraint,
         truncated,
+        provenance if isinstance(provenance, str) else None,
     )
 
 
@@ -223,7 +225,9 @@ def render(saved: SavedReport, *, markdown: bool) -> str:
             values = (
                 case.name,
                 operation,
-                source,
+                f"{source} · {assertion.provenance}"
+                if assertion.provenance
+                else source,
                 assertion.verdict,
                 assertion.rule,
                 assertion.field or "",

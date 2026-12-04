@@ -811,6 +811,7 @@ function assertionRow(assertion, origin) {
   return node("article", {class: "assertion"},
     node("div", {class: "assertion-title"}, node("strong", {"data-verdict": assertion.verdict}, assertion.verdict), code(assertion.rule)),
     origin ? hint(caption(origin)) : null,
+    assertion.provenance ? hint(assertion.provenance) : null,
     assertion.field ? node("div", {class: "field-path"}, code(assertion.field)) : null,
     node("dl", {class: "junction values"},
       node("div", {class: "contract-side"}, node("dt", {}, "Expected"), node("dd", {}, assertion.expectation || "—")),

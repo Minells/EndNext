@@ -2,9 +2,9 @@
 
 import re
 
-from endnext.answer import Answer
-from endnext.dashboard import Dashboard, Evidence
-from endnext.inputs import MEDIA_TYPE, JsonObject, acquisition_time
+from .answer import Answer
+from .dashboard import Dashboard, Evidence
+from .inputs import MEDIA_TYPE, JsonObject, acquisition_time
 
 _METHODS = {
     "GET",
@@ -111,7 +111,7 @@ def _facts(evidence: Evidence, observation: JsonObject) -> list[str]:
     return lines
 
 
-def summary(model: Dashboard, answer: Answer, raw: JsonObject) -> dict[str, object]:
+def summary(model: Dashboard, answer: Answer, raw: JsonObject) -> JsonObject:
     results = model.results
     lead = next(
         (
@@ -158,6 +158,6 @@ def summary(model: Dashboard, answer: Answer, raw: JsonObject) -> dict[str, obje
     if any(entry.assertion.truncated for entry in results):
         lines.append("Schema findings were truncated. Additional problems may remain.")
     return {
-        "lines": lines,
+        "lines": list(lines),
         "acquired_at": acquisition_time(observed.get("acquired_at")),
     }
