@@ -1,6 +1,7 @@
 # Estensioni offline e locali
 
-Le estensioni si avviano dalla CLI installata. I report delle regole si possono leggere anche con **Open a saved result** nella home.
+Le estensioni si avviano dalla CLI installata. I report di GraphQL, gRPC e
+delle regole si possono leggere anche con **Open a saved result** nella home.
 I comandi seguenti usano i dati sintetici della cartella `examples`.
 
 ## Spiegazione facoltativa
@@ -52,3 +53,25 @@ La regola d'esempio aspetta HTTP 201 e rileva l'HTTP 200 registrato. `apply`
 scrive una nuova evidenza e mantiene il report originale. Un manifesto di
 versione incompatibile o danneggiato genera un errore circoscritto. La regola
 disabilitata viene omessa dal risultato derivato. L'elaborazione avviene offline.
+
+## GraphQL e gRPC
+
+```sh
+endnext graphql examples/items.graphql-introspection.json examples/items.graphql-response.json --operation item > graphql-result.json
+endnext grpc examples/items.grpc-descriptor.json examples/items.grpc-response.json --operation items.v1.Items.GetItem > grpc-result.json
+```
+
+GraphQL usa la risposta JSON di introspezione e il nome di un campo radice
+`Query`. Controlla l'envelope `data`/`errors` e i tipi osservati per il campo
+scelto. Le selezioni parziali sono ammesse. Un tipo custom, un alias ambiguo o
+un tipo concreto mancante per un'interfaccia rende il controllo incompleto.
+Per provare una difformità, cambia `quantity` in testo. Per una verifica
+incompleta, usa `{"data":{}}`. [Specificazione GraphQL](https://spec.graphql.org/September2025/#sec-Response)
+
+gRPC usa un `FileDescriptorSet` in ProtoJSON e un'osservazione unary con
+`grpcStatus` e `message`. Verifica lo status gRPC e i campi del messaggio
+usando il descrittore. Lo streaming, il wire format e gli encoding speciali
+richiedono un'altra fonte di evidenza. Scrivi un testo in `quantity` per
+provare una difformità. Ometti `grpcStatus` per una verifica incompleta.
+[ProtoJSON](https://protobuf.dev/programming-guides/json/)
+[Status gRPC](https://grpc.io/docs/guides/status-codes/)

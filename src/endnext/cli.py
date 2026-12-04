@@ -24,6 +24,7 @@ from .explain import explain
 from .inputs import InputError
 from .planner import Plan, PlanConfig, build_plan
 from .policy import Target
+from .protocols import check_protocol
 from .reporting import SavedReport, format_counts, render
 from .reporting import safe_terminal as _terminal
 from .resilience import OPERATION as DEPENDENCY_OPERATION
@@ -196,6 +197,21 @@ def main(argv: list[str] | None = None) -> int:
     apply_plugin = plugin_actions.add_parser("apply")
     apply_plugin.add_argument("name")
     apply_plugin.add_argument("current", type=Path)
+    for name in ("graphql", "grpc"):
+        protocol = commands.add_parser(
+            name, help=f"Check a saved {name} response offline."
+        )
+        protocol.add_argument(
+            "description",
+            type=Path,
+            help="Introspection result or protobuf descriptor JSON",
+        )
+        protocol.add_argument("response", type=Path, help="Saved response JSON")
+        protocol.add_argument(
+            "--operation",
+            required=True,
+            help="Root query field or qualified unary service method",
+        )
     dashboard = commands.add_parser(
         "dashboard",
         help="Generate a standalone HTML review of saved evidence.",
@@ -243,6 +259,16 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        if args.command in {"graphql", "grpc"}:
+            payload, code = check_protocol(
+                args.command,
+                args.description,
+                args.response,
+                args.operation,
+                engine_version,
+            )
+            print(payload)
+            return code
         if args.command == "plugin":
             if args.plugin_action == "install":
                 print(f"Installed {install_rule(args.store, args.file)}.")

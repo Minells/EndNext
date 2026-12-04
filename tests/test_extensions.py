@@ -1,8 +1,123 @@
 import json
 from http.server import BaseHTTPRequestHandler
 
+import pytest
 from test_check import EXAMPLES, FAIL, SENTINEL, cli, run_cli
 from test_desktop import listening
+
+from endnext.inputs import InputError
+from endnext.protocols import _graphql_value, _proto_message, _proto_value
+
+
+def test_graphql_type_evidence_handles_partial_shapes_and_native_types():
+    integer = {"kind": "SCALAR", "name": "Int"}
+    sequence = {"kind": "LIST", "ofType": integer}
+    item = {
+        "kind": "OBJECT",
+        "name": "Item",
+        "fields": [{"name": "units", "type": integer}],
+    }
+    union = {"kind": "UNION", "name": "Result", "possibleTypes": [{"name": "Item"}]}
+    color = {"kind": "ENUM", "name": "Color", "enumValues": [{"name": "RED"}]}
+    types = {"Item": item, "Result": union, "Color": color}
+    for given, declared, expected in (
+        (0, "invalid", "INCONCLUSIVE"),
+        (0, {}, "INCONCLUSIVE"),
+        (None, {"kind": "NON_NULL", "ofType": integer}, "FAIL"),
+        (None, integer, "PASS"),
+        (True, integer, "FAIL"),
+        (2**31, integer, "FAIL"),
+        (2.5, {"kind": "SCALAR", "name": "Float"}, "PASS"),
+        ([], {"kind": "SCALAR", "name": "Custom"}, "INCONCLUSIVE"),
+        (3, sequence, "FAIL"),
+        ([2, 4], sequence, "PASS"),
+        ([1, "two"], sequence, "FAIL"),
+        ("RED", color, "PASS"),
+        ("BLUE", color, "FAIL"),
+        ("RED", {"kind": "ENUM", "name": "Missing"}, "INCONCLUSIVE"),
+        (1, item, "FAIL"),
+        ({"units": "bad"}, item, "FAIL"),
+        ({"__typename": "Item", "units": 4}, item, "PASS"),
+        ({"__typename": "Other"}, item, "FAIL"),
+        ({"alias": 1}, item, "INCONCLUSIVE"),
+        ({"units": 4}, union, "INCONCLUSIVE"),
+        ({"__typename": "None"}, union, "FAIL"),
+        ({"__typename": "Item", "units": 4}, union, "PASS"),
+        ("input", {"kind": "INPUT_OBJECT", "name": "Unknown"}, "INCONCLUSIVE"),
+    ):
+        outcome = _graphql_value(given, declared, types, "/data/item")
+        assert (outcome.verdict if outcome else "PASS") == expected
+    with pytest.raises(InputError, match="duplicate names"):
+        _graphql_value(
+            "RED", color, {"Color": {"enumValues": [{"name": "RED"}] * 2}}, "/color"
+        )
+
+
+@pytest.mark.parametrize(
+    ("kind", "value", "expected"),
+    [
+        ("TYPE_INT64", "-9223372036854775808", "PASS"),
+        ("TYPE_UINT64", "18446744073709551616", "FAIL"),
+        ("TYPE_SFIXED32", "-1", "PASS"),
+        ("TYPE_UINT32", -1, "FAIL"),
+        ("TYPE_FLOAT", "NaN", "PASS"),
+        ("TYPE_DOUBLE", 1.5, "PASS"),
+        ("TYPE_FLOAT", "invalid", "FAIL"),
+        ("TYPE_BOOL", True, "PASS"),
+        ("TYPE_BOOL", 1, "FAIL"),
+        ("TYPE_STRING", "item", "PASS"),
+        ("TYPE_STRING", {}, "FAIL"),
+        ("TYPE_BYTES", "aGk", "PASS"),
+        ("TYPE_BYTES", "$invalid", "FAIL"),
+        ("TYPE_BYTES", None, "FAIL"),
+        ("TYPE_ENUM", "RED", "PASS"),
+        ("TYPE_ENUM", 1, "PASS"),
+        ("TYPE_ENUM", "BLUE", "FAIL"),
+        ("TYPE_GROUP", [], "INCONCLUSIVE"),
+        ("TYPE_MESSAGE", {}, "INCONCLUSIVE"),
+    ],
+)
+def test_protojson_value_semantics(kind, value, expected):
+    result = _proto_value(
+        value,
+        {"type": kind, "typeName": ".Color"},
+        {},
+        {"Color": {"RED"}},
+        "/message/color",
+    )
+    assert (result.verdict if result else "PASS") == expected
+
+
+def test_protojson_message_uses_required_field_rules_repetition_and_oneof():
+    fields = [
+        {
+            "name": "item_name",
+            "jsonName": "itemName",
+            "label": "LABEL_REQUIRED",
+            "type": "TYPE_STRING",
+        },
+        {"name": "lines", "label": "LABEL_REPEATED", "type": "TYPE_STRING"},
+        {"name": "bin", "oneofIndex": 0, "type": "TYPE_STRING"},
+        {"name": "shelf", "oneofIndex": 0, "type": "TYPE_STRING"},
+    ]
+    messages = {"Item": {"field": fields}, "ItemMap": {"options": {"mapEntry": True}}}
+    for given, expected in (
+        ({"itemName": "box", "lines": ["a", "b"], "bin": "east"}, "PASS"),
+        ({"item_name": "box", "lines": None}, "PASS"),
+        ([], "FAIL"),
+        ({"unknown": 1}, "FAIL"),
+        ({}, "FAIL"),
+        ({"itemName": "box", "item_name": "box"}, "FAIL"),
+        ({"itemName": "box", "lines": "line"}, "FAIL"),
+        ({"itemName": "box", "lines": [None]}, "FAIL"),
+        ({"itemName": "box", "bin": "east", "shelf": "west"}, "FAIL"),
+    ):
+        result = _proto_message(given, "Item", messages, {}, "/message")
+        assert (result.verdict if result else "PASS") == expected
+    assert (
+        _proto_message({}, "ItemMap", messages, {}, "/message").verdict
+        == "INCONCLUSIVE"
+    )
 
 
 def test_explanation_previews_exact_safe_facts_and_survives_provider_failures(tmp_path):
@@ -150,4 +265,154 @@ def test_plugin_marks_missing_http_metadata_and_preserves_input_coverage(tmp_pat
     assert (
         "record is invalid"
         in run_cli(*args, "apply", "example.item-status", current, offline=True).stderr
+    )
+
+
+@pytest.mark.parametrize(
+    ("protocol", "name", "description", "body", "code", "rule"),
+    [
+        (
+            "graphql",
+            "item",
+            "introspection",
+            {"data": {"item": {"quantity": 7}}},
+            0,
+            "graphql.response.type",
+        ),
+        (
+            "graphql",
+            "item",
+            "introspection",
+            {"data": {"item": {"quantity": SENTINEL}}},
+            1,
+            "graphql.response.type",
+        ),
+        ("graphql", "item", "introspection", {"data": {}}, 2, "graphql.response.type"),
+        (
+            "graphql",
+            "item",
+            "introspection",
+            {"errors": [{"message": SENTINEL}]},
+            1,
+            "graphql.execution",
+        ),
+        (
+            "grpc",
+            "items.v1.Items.GetItem",
+            "descriptor",
+            {"grpcStatus": 0, "message": {"quantity": 7}},
+            0,
+            "grpc.response.type",
+        ),
+        (
+            "grpc",
+            "items.v1.Items.GetItem",
+            "descriptor",
+            {"grpcStatus": 0, "message": {"quantity": SENTINEL}},
+            1,
+            "grpc.response.type",
+        ),
+        (
+            "grpc",
+            "items.v1.Items.GetItem",
+            "descriptor",
+            {"message": {"quantity": 7}},
+            2,
+            "grpc.status",
+        ),
+        (
+            "grpc",
+            "items.v1.Items.GetItem",
+            "descriptor",
+            {"grpcStatus": 14},
+            1,
+            "grpc.status",
+        ),
+    ],
+)
+def test_protocols_check_saved_responses_without_network(
+    tmp_path, protocol, name, description, body, code, rule
+):
+    path = tmp_path / "saved.json"
+    path.write_text(json.dumps(body))
+    result = run_cli(
+        protocol,
+        EXAMPLES / f"items.{protocol}-{description}.json",
+        path,
+        "--operation",
+        name,
+        offline=True,
+    )
+    assert result.returncode == code, result.stderr
+    assert SENTINEL not in result.stdout
+    saved = json.loads(result.stdout)
+    assert saved["operation"]["method"] == protocol.upper()
+    assert (
+        next(item["verdict"] for item in saved["assertions"] if item["rule"] == rule)
+        == {0: "PASS", 1: "FAIL", 2: "INCONCLUSIVE"}[code]
+    )
+    output = tmp_path / "report.json"
+    output.write_text(result.stdout)
+    assert run_cli("report", output, offline=True).returncode == 0
+
+
+def test_protocols_identify_invalid_descriptions_and_unsupported_streaming(tmp_path):
+    invalid = tmp_path / "schema.json"
+    response = tmp_path / "response.json"
+    response.write_text("{}")
+    for protocol, operation, description, diagnostic in (
+        ("graphql", "invalid.name", {}, "single root"),
+        ("graphql", "item", {}, "__schema"),
+        (
+            "graphql",
+            "missing",
+            json.loads((EXAMPLES / "items.graphql-introspection.json").read_text()),
+            "no matching root",
+        ),
+        ("grpc", "wrong", {}, "qualified service"),
+        ("grpc", "items.v1.Items.GetItem", {}, "FileDescriptorSet"),
+        ("grpc", "items.v1.Items.GetItem", {"file": [None]}, "Invalid file"),
+        (
+            "grpc",
+            "items.v1.Items.GetItem",
+            {"file": [{"package": "invalid package"}]},
+            "Invalid protobuf package",
+        ),
+        (
+            "grpc",
+            "items.v1.Items.Missing",
+            json.loads((EXAMPLES / "items.grpc-descriptor.json").read_text()),
+            "no matching gRPC",
+        ),
+    ):
+        invalid.write_text(json.dumps(description))
+        result = run_cli(
+            protocol, invalid, response, "--operation", operation, offline=True
+        )
+        assert result.returncode == 2 and diagnostic in result.stderr
+    descriptor = json.loads((EXAMPLES / "items.grpc-descriptor.json").read_text())
+    descriptor["file"][0]["service"][0]["method"][0]["serverStreaming"] = True
+    invalid.write_text(json.dumps(descriptor))
+    assert (
+        "unary"
+        in run_cli(
+            "grpc",
+            invalid,
+            response,
+            "--operation",
+            "items.v1.Items.GetItem",
+            offline=True,
+        ).stderr
+    )
+    response.write_text('{"errors": [1]}')
+    assert (
+        "errors array"
+        in run_cli(
+            "graphql",
+            EXAMPLES / "items.graphql-introspection.json",
+            response,
+            "--operation",
+            "item",
+            offline=True,
+        ).stderr
     )
