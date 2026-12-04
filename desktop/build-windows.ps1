@@ -17,8 +17,9 @@ if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed to build EndNextService.' }
 
 $payload = Join-Path $output 'EndNextService'
 $launcher = Join-Path $payload 'EndNext.exe'
+$launcherSource = Join-Path $PSScriptRoot 'Launcher.cs'
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-& $compiler /nologo /target:winexe /optimize+ /reference:System.Windows.Forms.dll "/out:$launcher" desktop/Launcher.cs
+& $compiler /nologo /target:winexe /optimize+ /reference:System.Windows.Forms.dll "/out:$launcher" $launcherSource
 if ($LASTEXITCODE -ne 0) { throw 'The Windows launcher did not compile.' }
 Copy-Item 'desktop\install-windows.ps1' $output -Force
 $archive = Join-Path $output 'EndNext-Windows-x64.zip'
