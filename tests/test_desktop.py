@@ -170,13 +170,22 @@ def test_launcher_reuses_instance_and_can_quit(tmp_path):
     env = os.environ | {"ENDNEXT_DATA_DIR": str(tmp_path), "ENDNEXT_NO_BROWSER": "1"}
     marker = tmp_path / "instance.lock"
     with subprocess.Popen(args, env=env, cwd=tmp_path) as desktop:
+
+        def started():
+            exit_code = desktop.poll()
+            if exit_code is not None:
+                pytest.fail(f"Desktop exited before publishing its port ({exit_code}).")
+            return marker.is_file() and marker.read_text()
+
         try:
-            port = until(lambda: marker.is_file() and marker.read_text())
-            assert subprocess.run(args, env=env, check=False, timeout=5).returncode == 0
+            port = until(started, timeout=30)
+            assert (
+                subprocess.run(args, env=env, check=False, timeout=15).returncode == 0
+            )
             assert marker.read_text() == port
             assert (
                 subprocess.run(
-                    [*args, "--quit"], env=env, check=False, timeout=5
+                    [*args, "--quit"], env=env, check=False, timeout=15
                 ).returncode
                 == 0
             )

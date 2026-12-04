@@ -131,7 +131,22 @@ class _Proxy(HTTPServer):
 
     def run(self) -> int:
         observation_digest = None
+        interrupted = False
+
+        def interrupt(signum: int, frame: object) -> None:
+            nonlocal interrupted
+            interrupted = True
+            raise KeyboardInterrupt
+
+        previous_interrupt = signal.getsignal(signal.SIGINT)
+        handle_interrupt = previous_interrupt in (
+            signal.SIG_IGN,
+            signal.default_int_handler,
+        )
         try:
+            # Background shells can pass SIG_IGN to the proxy across exec.
+            if handle_interrupt:
+                signal.signal(signal.SIGINT, interrupt)
             self.emit(
                 {
                     "event": "ready",
@@ -147,7 +162,7 @@ class _Proxy(HTTPServer):
                     ),
                 }
             )
-            while self.problem is None:
+            while not interrupted and self.problem is None:
                 if self.observation is None and self.attempts == len(
                     self.scenario.steps
                 ):
@@ -156,14 +171,19 @@ class _Proxy(HTTPServer):
                 if remaining <= 0:
                     self.problem = _DEADLINE
                     break
-                self.timeout = remaining
+                # Check the stop flag even if an emitter or dependency caught the interrupt.
+                self.timeout = min(remaining, 0.1)
                 if self.observation is not None:
                     observation_digest = self._observation_digest(self.observation)
                     if observation_digest is not None or self.problem is not None:
                         break
-                    self.timeout = min(remaining, 0.1)
                 self.handle_request()
         except KeyboardInterrupt:
+            interrupted = True
+        finally:
+            if handle_interrupt:
+                signal.signal(signal.SIGINT, previous_interrupt)
+        if interrupted:
             self.problem = "interrupted"
         reason = (
             "complete"
@@ -273,15 +293,6 @@ def serve_proxy(
                 raise InputError(
                     "The proxy cannot use its own listener as the upstream."
                 )
-            # Python preserves SIG_IGN across exec, including for a background shell
-            # launch. The proxy's interrupt path must still close with a summary.
-            ignored_interrupt = signal.getsignal(signal.SIGINT) == signal.SIG_IGN
-            if ignored_interrupt:
-                signal.signal(signal.SIGINT, signal.default_int_handler)
-            try:
-                return proxy.run()
-            finally:
-                if ignored_interrupt:
-                    signal.signal(signal.SIGINT, signal.SIG_IGN)
+            return proxy.run()
     finally:
         transport.close()
