@@ -196,8 +196,14 @@ def test_launcher_reuses_instance_and_can_quit(tmp_path):
                 desktop.terminate()
 
 
-def test_loopback_session_host_origin_and_closed_asset_paths(desk):
-    with Server(desk) as server:
+def test_loopback_session_host_origin_and_closed_asset_paths(desk, monkeypatch):
+    def reject_lookup(host):
+        pytest.fail(f"The desktop listener tried to resolve {host}.")
+
+    with monkeypatch.context() as startup:
+        startup.setattr(socket, "getfqdn", reject_lookup)
+        server = Server(desk)
+    with server:
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:
