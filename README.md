@@ -410,6 +410,8 @@ The artifact conforms to [OASIS SARIF 2.1.0](https://docs.oasis-open.org/sarif/s
 
 ### Run the comparison in GitHub Actions
 
+See [CI evidence](docs/CI_EVIDENCE.md) for a base-SHA recipe, JUnit, and revision-bound SARIF source lines.
+
 After collecting your current report, use the EndNext composite Action on a Linux or macOS runner. Replace `ENDNEXT_COMMIT_SHA` with the full SHA of an EndNext commit containing the Action. Paths are relative to the workflow workspace, and absolute paths also work. The Action installs EndNext from its pinned revision, so the step works before a PyPI release is available.
 
 ```yaml

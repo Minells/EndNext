@@ -2,6 +2,7 @@ include .github/requirements/action.txt .github/requirements/bootstrap.in
 include CHANGELOG.md CODE_OF_CONDUCT.md CONTRIBUTING.md SECURITY.md action.yml
 include docs/*.md
 recursive-include assets/branding *.svg *.png *.css *.json
-recursive-include examples *.json *.toml *.py
+recursive-include examples *.json *.toml *.py *.har
+recursive-include examples/ci *.yml *.sh
 recursive-include tests/browser *.cjs
 include desktop/build-macos.sh desktop/launch.py desktop/Launcher.swift desktop/EndNext.icns

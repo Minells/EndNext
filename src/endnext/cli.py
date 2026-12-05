@@ -26,6 +26,7 @@ from .evidence import Assertion, Inventory, Operation, counts, report_version
 from .exceptions import load_exceptions
 from .explain import explain
 from .inputs import InputError
+from .junit import render_junit
 from .planner import Plan, PlanConfig, build_plan
 from .policy import Target
 from .protocols import check_protocol
@@ -44,6 +45,7 @@ from .resilience_scenario import materialize_scenario
 from .rule_plugin import apply_rule, disable_rule, install_rule
 from .sarif import render_sarif
 from .scan import ScanRun, scan
+from .source_locations import SourceLocations
 from .suite import run_suite
 from .telemetry import link_telemetry
 
@@ -166,13 +168,19 @@ def main(argv: list[str] | None = None) -> int:
         "input_report", type=Path, help="Saved EndNext evidence JSON"
     )
     report_command.add_argument(
-        "--format", choices=("text", "markdown", "sarif"), default="text"
+        "--format", choices=("text", "markdown", "sarif", "junit"), default="text"
     )
     report_command.add_argument(
         "--baseline", type=Path, help="Baseline evidence for SARIF"
     )
     report_command.add_argument(
         "--exceptions", type=Path, help="Finding exceptions for SARIF"
+    )
+    report_command.add_argument(
+        "--source-map", type=Path, help="Local revision-bound SARIF source map"
+    )
+    report_command.add_argument(
+        "--repo-root", type=Path, help="Repository root for the SARIF source map"
     )
     explanation = commands.add_parser(
         "explain", help="Preview a sanitized explanation or ask a local model."
@@ -424,19 +432,38 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "report":
             if args.format == "sarif":
+                if args.repo_root is not None and args.source_map is None:
+                    raise InputError("--repo-root requires --source-map.")
+                locations = (
+                    SourceLocations.load(
+                        args.source_map, args.repo_root or Path.cwd(), args.input_report
+                    )
+                    if args.source_map is not None
+                    else None
+                )
                 print(
                     render_sarif(
                         load_dashboard(
                             args.input_report, args.baseline, args.exceptions
                         ),
                         engine_version,
+                        locations,
                     )
                 )
                 return 0
+            if args.source_map is not None or args.repo_root is not None:
+                raise InputError("--source-map and --repo-root require --format sarif.")
             if args.baseline is not None or args.exceptions is not None:
                 raise InputError(
                     "--baseline and --exceptions require --format sarif for report."
                 )
+            if args.format == "junit":
+                print(
+                    render_junit(
+                        SavedReport.load(args.input_report, identify_artifact=True)
+                    )
+                )
+                return 0
             print(
                 render(
                     SavedReport.load(args.input_report),

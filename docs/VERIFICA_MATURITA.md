@@ -10,7 +10,7 @@ dei partecipanti saranno raccolte con il protocollo della
 | M0 · Compatibilità | `e91829a`, CLI isolata, API desktop e Chromium 159.0.8154.6 su macOS 26.4.1 arm64 | Lettori v1/v2/v3, diff v1, codici 0/1/2, HTML offline e copia di archivio v1 verificati. WebKit 27.2 chiude il contesto alla prima pagina su questo host. |
 | M1 · Primo percorso | `a1ad284`, Chromium 159.0.8154.6 e wheel macOS arm64 | Esempio, risposta propria e seconda visita da archivio nuovo. I due quickstart del README sono passati da wheel, in una directory senza checkout. |
 | M2 · Reimportazione | `f3371c6`, pytest desktop e Chromium macOS arm64 | Due casi conservati su HAR e Postman. Regressione e risoluzione sullo stesso caso. |
-| M3 · Contratti e osservazioni | Da verificare | |
+| M3 · Contratti e osservazioni | `8c7e401`, CLI, API desktop e Chromium macOS arm64 | Route rimossa e status dichiarato senza osservazione. L'inventario si aggiunge al riepilogo Action e il diff conserva il proprio esito. |
 | M4 · Evidenza nella PR | Da verificare | |
 | M5 · Storico e ripristino | Da verificare | |
 | M6 · Candidata e pilota | Da verificare | |
@@ -98,3 +98,17 @@ il percorso CLI e l'ingresso desktop su JSON 3.0/3.1 e YAML. Una route
 risulta senza osservazione. L'output distingue anche casi non selezionati,
 casi incompleti, fallback, wildcard, risposte senza body e revisioni
 discordanti. Chromium legge lo stesso inventario da Runs.
+
+## M4
+
+`pytest tests/test_ci_exports.py tests/test_action.py` verifica il driver Git
+su revisioni sintetiche PASS, FAIL, incompleta, mista e baseline assente,
+e la retrocompatibilità degli input della Action. La prova locale dello
+step composito ha scritto l'inventario con `/health` rimossa e mantenuto
+exit 0 per il diff della risposta. Il workflow completo richiede GitHub
+Actions nel repository che adotta la ricetta.
+
+`junitparser` 4.0.2 ha letto l'XML del caso misto, con il fallimento e la
+fixture mancante. L'export SARIF con posizione è valido con lo schema
+OASIS 2.1.0. I test verificano il metodo su JSON e YAML, il digest
+discordante, il file spostato e un report v1 senza digest.

@@ -6,6 +6,7 @@ from .baseline import Change
 from .dashboard import Dashboard, Evidence
 from .inputs import JsonObject
 from .reporting import safe_terminal
+from .source_locations import SourceLocations
 
 SCHEMA = (
     "https://docs.oasis-open.org/sarif/sarif/v2.1.0/os/schemas/sarif-schema-2.1.0.json"
@@ -13,7 +14,11 @@ SCHEMA = (
 
 
 def _result(
-    evidence: Evidence, change: Change | None, *, historical: bool = False
+    evidence: Evidence,
+    change: Change | None,
+    *,
+    historical: bool = False,
+    locations: SourceLocations | None = None,
 ) -> JsonObject:
     assertion, key = evidence.assertion, evidence.key
     level = {"FAIL": "error", "WARN": "warning", "ERROR": "warning"}.get(
@@ -48,6 +53,27 @@ def _result(
         "fingerprints": {"endnext/v1": evidence.fingerprint},
         "properties": properties,
     }
+    if locations is not None:
+        line = (
+            None
+            if historical
+            else locations.operation_line(key.method, key.path_template)
+        )
+        if line is None:
+            properties["sourceLocation"] = (
+                "baseline_revision"
+                if historical
+                else locations.reason or "operation_position_unknown"
+            )
+        else:
+            result["locations"] = [
+                {
+                    "physicalLocation": {
+                        "artifactLocation": {"uri": locations.uri},
+                        "region": {"startLine": line},
+                    }
+                }
+            ]
     if change is not None:
         properties["comparison"] = change.kind
         properties["blocks"] = change.blocks
@@ -74,7 +100,9 @@ def _result(
     return result
 
 
-def render_sarif(model: Dashboard, engine_version: str) -> str:
+def render_sarif(
+    model: Dashboard, engine_version: str, locations: SourceLocations | None = None
+) -> str:
     changes = model.comparison.changes if model.comparison else ()
     current = {
         item.current.fingerprint: item.change
@@ -82,7 +110,7 @@ def render_sarif(model: Dashboard, engine_version: str) -> str:
         if item.current is not None
     }
     results = [
-        _result(entry, current.get(entry.fingerprint))
+        _result(entry, current.get(entry.fingerprint), locations=locations)
         for entry in model.results
         if entry.assertion.verdict != "PASS"
     ]
@@ -91,7 +119,11 @@ def render_sarif(model: Dashboard, engine_version: str) -> str:
             item.change.kind in {"resolved_failure", "resolved_warning"}
             or item.current is None
         ):
-            results.append(_result(item.baseline, item.change, historical=True))
+            results.append(
+                _result(
+                    item.baseline, item.change, historical=True, locations=locations
+                )
+            )
     rules = sorted({str(result["ruleId"]) for result in results})
     properties: JsonObject = {"counts": dict(model.current.counts)}
     if model.comparison:
