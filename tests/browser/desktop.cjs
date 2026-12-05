@@ -201,8 +201,26 @@ async function flow(engine, service) {
       await page.getByRole("button", {name: "Latest run", exact: true}).click();
       await visible(page.getByRole("heading", {name: "Case evidence"}));
       assert.equal(new URL(page.url()).hash, saved);
+      await page.getByText("Run history and baseline", {exact: true}).click();
+      await page.getByRole("button", {name: "Browse runs", exact: true}).click();
+      await visible(page.locator(`a[href="${saved}"]`).last());
+      await page.getByRole("link", {name: "Projects", exact: true}).click();
+      await page.getByText("Back up or restore an archive", {exact: true}).click();
+      const backup = path.join(scratch, engine.name() + "-backup");
+      const restored = path.join(scratch, engine.name() + "-restored");
+      await page.getByLabel("New backup folder", {exact: true}).fill(backup);
+      await page.getByRole("button", {name: "Create private backup", exact: true}).click();
+      await visible(page.getByText("Backup saved in", {exact: false}));
+      await page.getByLabel("Saved backup folder", {exact: true}).fill(backup);
+      await page.getByLabel("New restored archive folder", {exact: true}).fill(restored);
+      await page.getByRole("button", {name: "Restore to a new archive", exact: true}).click();
+      await visible(page.getByText("Restored in", {exact: false}));
+      await stop(desktop.proc);
+      desktop = await start(restored);
+      await page.goto(desktop.url + saved);
+      await visible(page.getByRole("heading", {name: "Case evidence"}));
       await accessibility(page);
-      console.log(`${engine.name()} ${browser.version()}: offline example, own fixture and second visit passed`);
+      console.log(`${engine.name()} ${browser.version()}: offline example, own fixture, second visit and restored archive passed`);
       return;
     }
     await verifyConnectionRecovery(page, service);

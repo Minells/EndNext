@@ -44,7 +44,8 @@ jobs:
         env:
           COVERAGE_FILE: .coverage-desktop
         run: >-
-          python -m pytest tests/test_desktop.py tests/test_extensions.py
+          python -m pytest tests/test_desktop.py tests/test_desktop_archive.py
+          tests/test_contract_comparison.py tests/test_extensions.py
           --cov=endnext_desktop --cov-fail-under=70
           --cov-report=term-missing --cov-report=xml:coverage-desktop.xml
       - name: Publish coverage artifact

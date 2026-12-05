@@ -22,7 +22,7 @@ from endnext.planner import MAX_CASES
 from endnext.policy import Target
 from endnext.resilience_evidence import ProxyReference
 
-from . import recent
+from . import archive, history, recent
 from .actions import comparable_reference, review, saved_report
 from .example import example
 from .resilience import Resilience
@@ -470,6 +470,9 @@ class Workspace:
             assert isinstance(chosen, list)
             scope = {
                 "cases": data["cases"],
+                "operations": sorted(
+                    {string(object_value(case), "operation") for case in chosen}
+                ),
                 "kind": action,
                 "scope": "single case" if len(chosen) == 1 else "selection",
                 "digest": project["digest"],
@@ -576,16 +579,21 @@ class Workspace:
             )
         ]
 
-    def _with_requested_run(self, identifier: str, run: str) -> list[JsonObject]:
-        history = self._history(identifier)
-        if run and not any(entry["id"] == run for entry in history):
-            requested = self._history(identifier, run=run)
-            if not requested:
+    def _with_requested_run(
+        self, identifier: str, run: str, baseline: str
+    ) -> list[JsonObject]:
+        entries = self._history(identifier)
+        known = {entry["id"] for entry in entries if isinstance(entry.get("id"), str)}
+        for selected in dict.fromkeys((run, baseline)):
+            if not selected or selected in known:
+                continue
+            requested = self._history(identifier, run=selected)
+            if not requested and selected == run:
                 raise InputError(
                     "This saved run is no longer available. Return to projects or open the exported HTML."
                 )
-            history.extend(requested)
-        return history
+            entries.extend(requested)
+        return entries
 
     def _load_run(self, identifier: str, run: str) -> tuple[bytes | None, bytes | None]:
         row = self.db.execute(
@@ -806,6 +814,24 @@ class Workspace:
         if len(json.dumps(fixtures).encode()) > 16 * MAX_BYTES:
             raise InputError("Saved project fixtures exceed 16 MiB.")
 
+    def _recent_project(self, project: JsonObject) -> JsonObject:
+        identifier = string(project, "id")
+        runs = self._history(identifier, limit=1)
+        newest = string(runs[0], "id") if runs else ""
+        change = recent.latest(self.db, identifier, newest) if newest else None
+        return {
+            key: project[key]
+            for key in ("id", "title", "origin", "version", "baseline")
+        } | {
+            "recent": runs[0] if runs else None,
+            "change": change,
+            "previous_unverified": recent.previous_unverified(
+                self.db, identifier, newest, string(change, "run")
+            )
+            if change
+            else [],
+        }
+
     def dispatch(self, path: str, data: JsonObject) -> object:
         with self.lock:
             return self._dispatch(path, data)
@@ -823,39 +849,33 @@ class Workspace:
                 None,
             )
         if path == "/api/projects":
-            projects = []
-            for (payload,) in self.db.execute(
-                "SELECT payload FROM projects ORDER BY changed DESC, rowid DESC LIMIT 100"
-            ):
-                project = decode_json(payload.encode(), "project")
-                identifier = string(project, "id")
-                history = self._history(identifier, limit=1)
-                newest_run = string(history[0], "id") if history else ""
-                change = (
-                    recent.latest(self.db, identifier, newest_run)
-                    if newest_run
-                    else None
+            return [
+                self._recent_project(decode_json(payload.encode(), "project"))
+                for (payload,) in self.db.execute(
+                    "SELECT payload FROM projects ORDER BY changed DESC, rowid DESC LIMIT 100"
                 )
-                projects.append(
-                    {
-                        key: project[key]
-                        for key in ("id", "title", "origin", "version", "baseline")
-                    }
-                    | {
-                        "recent": history[0] if history else None,
-                        "change": change,
-                        "previous_unverified": recent.previous_unverified(
-                            self.db, identifier, newest_run, string(change, "run")
-                        )
-                        if change
-                        else [],
-                    }
-                )
-            return projects
+            ]
+        if path == "/api/project-list":
+            entries, next_page = history.project_page(self.db, data)
+            return {
+                "items": [self._recent_project(entry) for entry in entries],
+                "next": next_page,
+            }
+        if path == "/api/backup":
+            destination = string(data, "destination")
+            archive.backup(self.db, destination, self.root)
+            return {"destination": destination}
+        if path == "/api/restore":
+            destination = string(data, "destination")
+            archive.restore(string(data, "source"), destination, self.root)
+            return {"destination": destination}
         if path == "/api/connect":
             return self._connect(data)
         identifier = string(data, "project")
         project, contract = self._project(identifier)
+        history_baseline = (
+            string(project, "baseline") if data.get("include_baseline") is True else ""
+        )
         if path == "/api/project":
             profiles = project["profiles"]
             assert isinstance(profiles, list)
@@ -872,7 +892,9 @@ class Workspace:
                 "project": result,
                 "cases": self._cases(project),
                 "session_profiles": session_profiles,
-                "runs": self._with_requested_run(identifier, string(data, "run")),
+                "runs": self._with_requested_run(
+                    identifier, string(data, "run"), history_baseline
+                ),
             }
         if path.startswith("/api/resilience/"):
             previous = string(data, "run")
@@ -971,8 +993,12 @@ class Workspace:
             return self._preview(project, contract, data)
         if path == "/api/run":
             return self._run(project, contract, data)
+        if path == "/api/run-list":
+            return history.run_page(self.db, identifier, data)
         if path == "/api/history":
-            return self._with_requested_run(identifier, string(data, "run"))
+            return self._with_requested_run(
+                identifier, string(data, "run"), history_baseline
+            )
         if path == "/api/cancel":
             run = string(data, "run")
             self._load_run(identifier, run)
@@ -1012,7 +1038,18 @@ class Workspace:
             review(self.work, report, None, "", "text", None)
             with self.db:
                 run = uuid4().hex
-                metadata: JsonObject = {"kind": "import", "scope": "imported report"}
+                saved = saved_report(report)
+                operations = sorted(
+                    {
+                        f"{case.operation.method} {case.operation.path_template}"
+                        for case in saved.cases
+                    }
+                )
+                metadata: JsonObject = {
+                    "kind": "import",
+                    "scope": "imported report",
+                    "operations": [operation for operation in operations],
+                }
                 recent.record(self.db, 0, identifier, run, "complete", metadata, report)
                 self.db.execute(
                     "INSERT INTO runs VALUES (?, ?, ?, 'complete', ?, ?, NULL)",

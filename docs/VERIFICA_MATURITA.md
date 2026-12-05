@@ -11,7 +11,7 @@ dei partecipanti saranno raccolte con il protocollo della
 | M1 · Primo percorso | `a1ad284`, Chromium 159.0.8154.6 e wheel macOS arm64 | Esempio, risposta propria e seconda visita da archivio nuovo. I due quickstart del README sono passati da wheel, in una directory senza checkout. |
 | M2 · Reimportazione | `f3371c6`, pytest desktop e Chromium macOS arm64 | Due casi conservati su HAR e Postman. Regressione e risoluzione sullo stesso caso. |
 | M3 · Contratti e osservazioni | `8c7e401`, CLI, API desktop e Chromium macOS arm64 | Route rimossa e status dichiarato senza osservazione. L'inventario si aggiunge al riepilogo Action e il diff conserva il proprio esito. |
-| M4 · Evidenza nella PR | Da verificare | |
+| M4 · Evidenza nella PR | `fe24576`, driver Git, step Action e parser locali su macOS arm64 | Provenienza base, cinque esiti della ricetta, JUnit e SARIF 2.1.0 verificati. Il workflow ospitato richiede un'esecuzione autorizzata. |
 | M5 · Storico e ripristino | Da verificare | |
 | M6 · Candidata e pilota | Da verificare | |
 
@@ -112,3 +112,17 @@ Actions nel repository che adotta la ricetta.
 fixture mancante. L'export SARIF con posizione è valido con lo schema
 OASIS 2.1.0. I test verificano il metodo su JSON e YAML, il digest
 discordante, il file spostato e un report v1 senza digest.
+
+## M5
+
+`pytest tests/test_desktop_archive.py` verifica 106 progetti e 252 run,
+inserimenti durante la paginazione, isolamento fra progetti,
+ricerca per data e operazione e baseline oltre il limite storico.
+Una scrittura WAL in corso rimane fuori dalla snapshot finché è
+senza commit. Copia e ripristino conservano finding e scadenza,
+migrano l'archivio v1 e lasciano utilizzabili sorgente e ultimo
+backup in caso di interruzione, corruzione o schema futuro.
+
+Chromium apre il risultato nella copia ripristinata dal percorso
+Home, backup, ripristino e avvio su una directory indipendente.
+La ricerca delle operazioni usa i metadati dei run che la registrano.
