@@ -220,6 +220,7 @@ async function flow(engine, service) {
       await page.goto(desktop.url + saved);
       await visible(page.getByRole("heading", {name: "Case evidence"}));
       await accessibility(page);
+      await captureMatrix(page, engine.name(), "restored");
       console.log(`${engine.name()} ${browser.version()}: offline example, own fixture, second visit and restored archive passed`);
       return;
     }

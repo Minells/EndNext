@@ -4,5 +4,5 @@ include docs/*.md
 recursive-include assets/branding *.svg *.png *.css *.json
 recursive-include examples *.json *.toml *.py *.har
 recursive-include examples/ci *.yml *.sh
-recursive-include tests/browser *.cjs
+include tests/browser/*.cjs tests/browser/package*.json
 include desktop/build-macos.sh desktop/launch.py desktop/Launcher.swift desktop/EndNext.icns

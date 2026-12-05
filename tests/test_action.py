@@ -158,6 +158,7 @@ def test_merge_gate_requires_dependency_audit(audit):
             "AUDIT_RESULT": audit,
             "VERIFY_RESULT": "success",
             "WINDOWS_RESULT": "success",
+            "BROWSER_RESULT": "success",
         },
         check=False,
     )

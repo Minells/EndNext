@@ -42,7 +42,7 @@ jobs:
         run: python -m pytest --cov --cov-report=term-missing --cov-report=xml
       - name: Verify desktop coverage separately
         env:
-          COVERAGE_FILE: .coverage-desktop
+          COVERAGE_FILE: .coverage.desktop
         run: >-
           python -m pytest tests/test_desktop.py tests/test_desktop_archive.py
           tests/test_contract_comparison.py tests/test_extensions.py
@@ -329,10 +329,58 @@ jobs:
             ${{ runner.temp }}/packages.json
             ${{ runner.temp }}/audit.json
 
+  browser:
+    name: Browser verification on ${{ matrix.engine }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ENDNEXT_ENGINE: ${{ matrix.engine }}
+      ENDNEXT_PYTHON: python
+      ENDNEXT_SCREENSHOTS: ${{ runner.temp }}/endnext-screenshots
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12.13"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26.13.0"
+          package-manager-cache: false
+      - name: Install browser and Python dependencies
+        run: |
+          python -m pip install .
+          npm ci --prefix tests/browser --ignore-scripts
+          tests/browser/node_modules/.bin/playwright install --with-deps "$ENDNEXT_ENGINE"
+      - name: Verify the first and second offline visits and restoration
+        env:
+          ENDNEXT_BROWSER_FLOW: first-run
+          ENDNEXT_VISUAL_MATRIX: "1"
+        run: node tests/browser/desktop.cjs
+      - name: Verify the standalone dashboard
+        run: node tests/browser/dashboard.cjs
+      - name: Verify the complete desktop flow and resilience smoke
+        if: matrix.engine == 'chromium'
+        env:
+          ENDNEXT_VISUAL_MATRIX: "1"
+        run: node tests/browser/desktop.cjs
+      - name: Save browser evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: browser-${{ matrix.engine }}
+          path: ${{ env.ENDNEXT_SCREENSHOTS }}
+          if-no-files-found: ignore
+
   merge-gate:
     name: EndNext merge gate
     if: ${{ always() }}
-    needs: [verify, verify_windows_offline, dependency-audit]
+    needs: [verify, verify_windows_offline, dependency-audit, browser]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -341,4 +389,5 @@ jobs:
           AUDIT_RESULT: ${{ needs.dependency-audit.result }}
           VERIFY_RESULT: ${{ needs.verify.result }}
           WINDOWS_RESULT: ${{ needs.verify_windows_offline.result }}
-        run: test "$AUDIT_RESULT" = success && test "$VERIFY_RESULT" = success && test "$WINDOWS_RESULT" = success
+          BROWSER_RESULT: ${{ needs.browser.result }}
+        run: test "$AUDIT_RESULT" = success && test "$VERIFY_RESULT" = success && test "$WINDOWS_RESULT" = success && test "$BROWSER_RESULT" = success
