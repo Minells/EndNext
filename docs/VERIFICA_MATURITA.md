@@ -8,7 +8,7 @@ dei partecipanti saranno raccolte con il protocollo della
 | Tappa | Revisione, ingresso e piattaforma | Esito |
 | --- | --- | --- |
 | M0 · Compatibilità | `e91829a`, CLI isolata, API desktop e Chromium 159.0.8154.6 su macOS 26.4.1 arm64 | Lettori v1/v2/v3, diff v1, codici 0/1/2, HTML offline e copia di archivio v1 verificati. WebKit 27.2 chiude il contesto alla prima pagina su questo host. |
-| M1 · Primo percorso | Da verificare | |
+| M1 · Primo percorso | `a1ad284`, Chromium 159.0.8154.6 e wheel macOS arm64 | Esempio, risposta propria e seconda visita da archivio nuovo. I due quickstart del README sono passati da wheel, in una directory senza checkout. |
 | M2 · Reimportazione | Da verificare | |
 | M3 · Contratti e osservazioni | Da verificare | |
 | M4 · Evidenza nella PR | Da verificare | |
@@ -74,3 +74,18 @@ La misura Chromium ha usato il checkout `a31c9d0` con albero identico a
 asserzioni sono 107,9 ms per importazione e apertura, 1,7 ms per il
 filtro e 32,7 ms per il dettaglio. Il filtro varia da 1,7 a 34,0 ms.
 I singoli risultati sono in `perf-0.log`–`perf-5.log`.
+
+## M1 e M2
+
+Il percorso breve browser si ripete con
+`ENDNEXT_ENGINE=chromium ENDNEXT_BROWSER_FLOW=first-run node tests/browser/desktop.cjs`.
+A 375 px il test apre l'esempio e l'import con Invio e controlla il focus
+sul file. Dopo l'import di contratto e risposta, riavvia l'app e riapre
+lo stesso risultato dal progetto recente.
+
+La prova mirata desktop con `pytest tests/test_desktop.py -k 'traffic or postman or har_preview or legacy_captures'`
+copre riserializzazione, riordino, conferma sui byte esatti, doppio invio,
+rollback di scelta invalida e archivio con nomi precedenti. Su HAR e Postman
+la variazione di `/quantity` compare con lo stesso nome di caso e la
+correzione la risolve. Il percorso browser completo verifica entrambi gli
+aggiornamenti selezionando il caso nell'anteprima.

@@ -108,4 +108,3 @@ endnext correlate "$run_dir/scan.json" "$run_dir/resilience.json"
 Wait for the proxy to finish before running `resilience-check`. In this demo, the API returns HTTP 503 after one dependency attempt. Both check commands return `1` and write evidence. `correlate` joins the scan's status findings with the resilience assertions and displays the same scan fingerprints used by `diff`.
 
 The two scan options require exactly one eligible live request. The scan measures the HTTP acquisition and publishes the observation atomically for the proxy to read. The offline join verifies the shared run ID, scenario digest, and measurement digest. It exits with `0` for a successful join and `2` when the files are missing, incompatible, or describe an incomplete resilience assessment.
-

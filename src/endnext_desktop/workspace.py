@@ -26,7 +26,7 @@ from . import recent
 from .actions import comparable_reference, review, saved_report
 from .example import example
 from .resilience import Resilience
-from .traffic import fixture_for, read_har, read_postman
+from .traffic import capture_index, case_options, fixture_for, read_har, read_postman
 
 _ID = re.compile(r"[0-9a-f]{32}")
 _PROFILE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}")
@@ -117,6 +117,7 @@ class Workspace:
         self.watchers: dict[str, Thread] = {}
         self.credentials: dict[tuple[str, str, str], str] = {}
         self.previews: dict[str, tuple[str, str, float, str]] = {}
+        self.traffic_previews: dict[str, tuple[str, bool]] = {}
         self._migrate()
         self._recover()
         self.resilience = Resilience(
@@ -239,6 +240,8 @@ class Workspace:
                 project["review_digest"] = prior.get("review_digest", prior["digest"])
             if prior["origin"] == project["origin"]:
                 project["prefix"] = prior["prefix"]
+            if "traffic_sources" in prior:
+                project["traffic_sources"] = prior["traffic_sources"]
         self._save(project, contract)
         return project
 
@@ -816,6 +819,7 @@ class Workspace:
             ]
             result = dict(project)
             result.pop("fixtures")
+            result.pop("traffic_sources", None)
             return {
                 "project": result,
                 "cases": self._cases(project),
@@ -989,41 +993,118 @@ class Workspace:
         ticket = hashlib.sha256(
             f"{project['id']}:{project['digest']}:{kind}:{digest}".encode()
         ).hexdigest()
+        saved = capture_index(project)
+        proposals = [
+            case_options(item, saved, kind, digest, number)
+            for number, item in enumerate(exchanges, 1)
+        ]
         if preview:
+            while len(self.traffic_previews) >= 128:
+                del self.traffic_previews[next(iter(self.traffic_previews))]
+            nonce = secrets.token_hex(16)
+            self.traffic_previews[nonce] = (ticket, False)
             return {
-                "ticket": ticket,
+                "ticket": nonce,
                 "exchanges": [
-                    item.preview(number) for number, item in enumerate(exchanges, 1)
+                    item.preview(number) | {"cases": options}
+                    for number, (item, options) in enumerate(
+                        zip(exchanges, proposals, strict=True), 1
+                    )
                 ],
             }
-        if data.get("consent") is not True or data.get("ticket") != ticket:
+        nonce = string(data, "ticket")
+        previous_preview = self.traffic_previews.get(nonce)
+        if (
+            data.get("consent") is not True
+            or previous_preview is None
+            or previous_preview[0] != ticket
+        ):
             raise InputError(
                 "Preview this file and confirm saving the recognized exchanges."
             )
+        if previous_preview[1]:
+            return {"imported": 0}
         choices = object_value(data.get("choices", {}))
+        assignments = object_value(data.get("assignments", {}))
+        numbers = {str(number) for number in range(1, len(exchanges) + 1)}
+        if (choices.keys() | assignments.keys()) - numbers:
+            raise InputError("Choose only exchanges shown in this preview.")
         names = self._cases(project)
+        entries = object_value(project["cases"])
+        sources = object_value(project.setdefault("traffic_sources", {}))
+        occupied: set[str] = set()
         imported = 0
-        for number, item in enumerate(exchanges, 1):
+        serial = len(entries) + 1
+        for number, (item, options) in enumerate(
+            zip(exchanges, proposals, strict=True), 1
+        ):
             automatic = item.operations[0] if len(item.operations) == 1 else ""
-            selected = string(choices, str(number), automatic)
+            index = str(number)
+            selected = string(choices, index, automatic)
+            assignment = string(assignments, index)
             if not selected:
+                if assignment and assignment != "skip":
+                    raise InputError("Choose an operation before assigning a case.")
                 continue
-            if selected not in item.operations:
+            if selected not in options:
                 raise InputError(
                     "Choose one of the proposed operations for each ambiguous exchange."
                 )
-            name = f"{kind}-{digest[:12]}-{number}"
-            if name in names:
+            proposed = object_value(options[selected])
+            unchanged = string(proposed, "unchanged")
+            candidates = proposed["candidates"]
+            assert isinstance(candidates, list)
+            if assignment == "skip":
                 continue
-            entry: JsonObject = {
-                "case": {"name": name, "operation": selected, "source": "fixture"}
+            if not assignment and (unchanged or candidates):
+                if unchanged and unchanged in occupied:
+                    raise InputError(
+                        "Choose a different proposed case for each exchange."
+                    )
+                if unchanged:
+                    occupied.add(unchanged)
+                continue
+            if assignment.startswith("update:"):
+                name = assignment.removeprefix("update:")
+                if name not in candidates or name in occupied:
+                    raise InputError(
+                        "Choose a different proposed case for each exchange."
+                    )
+                occupied.add(name)
+                if name == unchanged:
+                    continue
+            elif assignment in ("", "new"):
+                while (name := f"{kind}-case-{serial}") in names:
+                    serial += 1
+                serial += 1
+            else:
+                raise InputError("Choose to add, update, or skip the exchange.")
+            previous = object_value(entries.get(name, {}))
+            case = {
+                **previous,
+                "name": name,
+                "operation": selected,
+                "source": "fixture",
             }
+            case.pop("fixture", None)
+            entry: JsonObject = {"case": case}
             if (fixture := fixture_for(item, selected, name)) is not None:
                 entry["observation"] = fixture
             self._save_case(project, entry)
+            original = object_value(sources.get(name, {})).get(
+                "original_digest", digest
+            )
+            sources[name] = {
+                "kind": kind,
+                "request": item.request_key,
+                "digest": digest,
+                "original_digest": original,
+                "number": number,
+            }
             imported += 1
         if imported:
             self._save(project, contract)
+        self.traffic_previews[nonce] = (ticket, True)
         return {"imported": imported}
 
     def _offline_import(

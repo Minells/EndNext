@@ -718,18 +718,37 @@ async function verifyTrafficImport(page, url, format) {
   await page.getByRole("button", {name: "Import OpenAPI", exact: true}).click();
   const nav = page.getByRole("navigation", {name: "Project"});
   await nav.getByRole("link", {name: "Import / Export"}).click();
-  await page.getByLabel(har ? "HTTP archive (HAR)" : "Postman collection", {exact: true}).setInputFiles(
-    path.join(root, har ? "examples/items.har" : "examples/items.postman_collection.json"));
-  await page.getByRole("button", {name: har ? "Preview HAR" : "Preview collection"}).click();
+  const file = page.getByLabel(har ? "HTTP archive (HAR)" : "Postman collection", {exact: true});
+  const preview = page.getByRole("button", {name: har ? "Preview HAR" : "Preview collection"});
+  const save = page.getByRole("button", {name: har ? "Save archive cases" : "Save collection cases"});
+  const source = path.join(root, har ? "examples/items.har" : "examples/items.postman_collection.json");
+  await file.setInputFiles(source);
+  await preview.click();
   await visible(page.getByText("HTTP 200 · JSON response available"));
   await visible(page.getByText("No saved response. You can attach one later."));
-  await page.getByRole("button", {name: har ? "Save archive cases" : "Save collection cases"}).click();
+  await save.click();
   await visible(page.getByText(har ? "2 archive cases saved." : "2 collection cases saved."));
   await nav.getByRole("link", {name: "Operations", exact: true}).click();
   await page.getByRole("button", {name: "Review offline suite"}).click();
   await page.getByRole("button", {name: "Run offline suite", exact: true}).click();
   await visible(page.getByRole("heading", {name: "Some checks still need evidence"}));
   await visible(page.getByText("PASS 3", {exact: true}));
+  await page.getByRole("button", {name: "Use as baseline", exact: true}).click();
+  await nav.getByRole("link", {name: "Import / Export"}).click();
+  const data = JSON.parse(fs.readFileSync(source, "utf8"));
+  const changed = '{"quantity":"wrong"}';
+  if (har) data.log.entries[0].response.content.text = changed;
+  else data.item[0].item[0].response[0].body = changed;
+  await file.setInputFiles({name: har ? "capture.har" : "collection.json", mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(data))});
+  await preview.click();
+  await page.getByLabel("Case for exchange 1", {exact: true}).selectOption(`update:${format}-case-1`);
+  await save.click();
+  await visible(page.getByText(har ? "1 archive cases saved." : "1 collection cases saved."));
+  await nav.getByRole("link", {name: "Operations", exact: true}).click();
+  await page.getByRole("button", {name: "Review offline suite"}).click();
+  await page.getByRole("button", {name: "Run offline suite", exact: true}).click();
+  await visible(page.getByRole("heading", {name: /New failure.*quantity/}));
 }
 
 async function verifyMeasured(page, url, engine) {

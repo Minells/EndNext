@@ -1253,25 +1253,50 @@ function trafficImport(kind) {
       });
       if (!result || file.files[0] !== selectedFile || !preview.isConnected) return;
       const choices = {};
+      const assignments = {};
       const title = node("h3", {tabindex: -1}, isHar ? "Archive preview" : "Collection preview");
       const rows = result.exchanges.map(item => {
+        const caseChoice = node("div");
+        const showCases = key => {
+          caseChoice.replaceChildren();
+          delete assignments[item.number];
+          const cases = item.cases[key];
+          if (!cases) return;
+          const [choose, control] = field(`Case for exchange ${item.number}`, "select", {}, [
+            cases.unchanged ? option("", `Keep ${cases.unchanged} unchanged`) :
+              option("skip", "Skip this exchange"),
+            option("new", "Add as a separate case"),
+            ...cases.candidates.filter(name => name !== cases.unchanged)
+              .map(name => option(`update:${name}`, `Update ${name}`))
+          ]);
+          if (!cases.candidates.length) control.value = "new";
+          assignments[item.number] = control.value;
+          control.addEventListener("change", () => { assignments[item.number] = control.value; });
+          caseChoice.append(choose);
+        };
         let operation = hint("No matching operation in this project.");
-        if (item.operations.length === 1) operation = code(item.operations[0]);
+        if (item.operations.length === 1) {
+          operation = code(item.operations[0]);
+          showCases(item.operations[0]);
+        }
         if (item.operations.length > 1) {
           const [choose, control] = field(`Operation for exchange ${item.number}`, "select", {}, [
             option("", "Skip ambiguous exchange", ""), ...item.operations.map(key => option(key, key))
           ]);
-          control.addEventListener("change", () => { choices[item.number] = control.value; });
+          control.addEventListener("change", () => {
+            choices[item.number] = control.value;
+            showCases(control.value);
+          });
           operation = choose;
         }
-        return node("li", {}, node("p", {}, `Exchange ${item.number} · ${item.method}`), operation,
+        return node("li", {}, node("p", {}, `Exchange ${item.number} · ${item.method}`), operation, caseChoice,
           hint(item.status == null ? "No saved response. You can attach one later." : `HTTP ${item.status} · ${
             item.withheld ? "Sensitive body withheld" : item.body_state === "complete" ? "JSON response available" : caption(item.body_state) + " body"}`));
       });
       replace(preview, title, node("ol", {class: "import-preview"}, rows),
         result.exchanges.some(item => item.operations.length) ?
           form({label: `Save ${itemName} cases`, async run() {
-            const saved = await projectApi(`${kind}-import`, {document, ticket: result.ticket, consent: true, choices});
+            const saved = await projectApi(`${kind}-import`, {document, ticket: result.ticket, consent: true, choices, assignments});
             if (!preview.isConnected) return;
             await loadPage();
             message.textContent = `${saved.imported} ${itemName} cases saved.`;
