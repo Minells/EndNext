@@ -40,12 +40,21 @@ jobs:
           python -m mypy
       - name: Run tests with coverage
         run: python -m pytest --cov --cov-report=term-missing --cov-report=xml
+      - name: Verify desktop coverage separately
+        env:
+          COVERAGE_FILE: .coverage-desktop
+        run: >-
+          python -m pytest tests/test_desktop.py tests/test_extensions.py
+          --cov=endnext_desktop --cov-fail-under=70
+          --cov-report=term-missing --cov-report=xml:coverage-desktop.xml
       - name: Publish coverage artifact
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-${{ matrix.os }}
-          path: coverage.xml
+          path: |
+            coverage.xml
+            coverage-desktop.xml
           retention-days: 14
           if-no-files-found: ignore
       - name: Verify the wheel and source distribution
