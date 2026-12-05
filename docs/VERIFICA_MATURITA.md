@@ -9,7 +9,7 @@ dei partecipanti saranno raccolte con il protocollo della
 | --- | --- | --- |
 | M0 · Compatibilità | `e91829a`, CLI isolata, API desktop e Chromium 159.0.8154.6 su macOS 26.4.1 arm64 | Lettori v1/v2/v3, diff v1, codici 0/1/2, HTML offline e copia di archivio v1 verificati. WebKit 27.2 chiude il contesto alla prima pagina su questo host. |
 | M1 · Primo percorso | `a1ad284`, Chromium 159.0.8154.6 e wheel macOS arm64 | Esempio, risposta propria e seconda visita da archivio nuovo. I due quickstart del README sono passati da wheel, in una directory senza checkout. |
-| M2 · Reimportazione | Da verificare | |
+| M2 · Reimportazione | `f3371c6`, pytest desktop e Chromium macOS arm64 | Due casi conservati su HAR e Postman. Regressione e risoluzione sullo stesso caso. |
 | M3 · Contratti e osservazioni | Da verificare | |
 | M4 · Evidenza nella PR | Da verificare | |
 | M5 · Storico e ripristino | Da verificare | |
@@ -89,3 +89,12 @@ rollback di scelta invalida e archivio con nomi precedenti. Su HAR e Postman
 la variazione di `/quantity` compare con lo stesso nome di caso e la
 correzione la risolve. Il percorso browser completo verifica entrambi gli
 aggiornamenti selezionando il caso nell'anteprima.
+
+## M3
+
+`pytest tests/test_contract_comparison.py tests/test_action.py` verifica
+il percorso CLI e l'ingresso desktop su JSON 3.0/3.1 e YAML. Una route
+`/health` senza osservazione risulta rimossa e una 404 dichiarata
+risulta senza osservazione. L'output distingue anche casi non selezionati,
+casi incompleti, fallback, wildcard, risposte senza body e revisioni
+discordanti. Chromium legge lo stesso inventario da Runs.

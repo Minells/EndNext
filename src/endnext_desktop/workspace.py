@@ -596,6 +596,54 @@ class Workspace:
             raise InputError("Choose a run from this project's history.")
         return row[0], row[1]
 
+    def _contract_review(self, project: JsonObject, run: str) -> JsonObject:
+        identifier = string(project, "id")
+        latest = string(project, "digest")
+        baseline = string(project, "baseline")
+        with tempfile.TemporaryDirectory(dir=self.work) as temp:
+            folder = Path(temp)
+            contracts: list[str] = []
+            report_options: list[str] = []
+            for side, run_id, fallback in (
+                ("baseline", baseline, string(project, "review_digest", latest)),
+                ("current", run, latest),
+            ):
+                report = self._load_run(identifier, run_id)[0] if run_id else None
+                digest = fallback
+                if report is not None:
+                    document = decode_json(report, "report")
+                    recorded = document.get("contract_digest")
+                    if isinstance(recorded, str) and re.fullmatch(
+                        r"sha256:[0-9a-f]{64}", recorded
+                    ):
+                        digest = recorded.removeprefix("sha256:")
+                    evidence = folder / f"{side}-evidence.json"
+                    evidence.write_bytes(report)
+                    report_options.extend((f"--{side}-report", str(evidence)))
+                revision = self.db.execute(
+                    "SELECT extension, document FROM revisions WHERE project=? AND digest=?",
+                    (identifier, digest),
+                ).fetchone()
+                if revision is None:
+                    revision = self.db.execute(
+                        "SELECT extension, document FROM revisions WHERE project=? AND digest=?",
+                        (identifier, fallback),
+                    ).fetchone()
+                if revision is None:
+                    raise InputError("The saved contract revision is unavailable.")
+                extension, document = revision
+                target = folder / f"{side}.{'yaml' if extension == 'yaml' else 'json'}"
+                target.write_bytes(document)
+                contracts.append(str(target))
+            return decode_json(
+                invoke(
+                    "cli",
+                    ["contract-diff", *contracts, *report_options, "--format", "json"],
+                    folder,
+                ),
+                "contract comparison",
+            )
+
     def _suggest_reference(self, identifier: str, run: str) -> JsonObject:
         row = self.db.execute(
             "SELECT rowid, payload, evidence FROM runs "
@@ -937,6 +985,8 @@ class Workspace:
             return {"cancelled": True}
         if path == "/api/reference-suggestion":
             return self._suggest_reference(identifier, string(data, "run"))
+        if path == "/api/contract-review":
+            return self._contract_review(project, string(data, "run"))
         if path in {"/api/review", "/api/export"}:
             report, observation = self._load_run(identifier, string(data, "run"))
             if report is None:

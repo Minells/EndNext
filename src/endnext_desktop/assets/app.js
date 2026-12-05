@@ -958,7 +958,7 @@ async function loadReview(run, target) {
       `Checks ran on ${checkedOperations} of ${projectOperations} current project operations.` : result.answer.scope;
     const rerun = result.answer.case && run.kind !== "import" ? runCase(result.answer.case, {class: "primary"}) : null;
     replace(target, answerPanel(result.answer, {share: result.share, scope: scopeText, metadata, actions: [rerun], run}),
-      node("div", {id: "single-plan", tabindex: "-1"}), findings, operationCoverage, execution,
+      node("div", {id: "single-plan", tabindex: "-1"}), findings, operationCoverage, contractReview(run.id), execution,
       node("section", {}, heading("Case evidence", "h3"), filterField, items),
       node("details", {class: "details"}, node("summary", {}, "Run details"),
         node("dl", {class: "metadata"}, node("dt", {}, "Exact start time"), node("dd", {}, code(run.started)),
@@ -975,6 +975,42 @@ async function loadReview(run, target) {
       focusHeading(".answer-panel h2");
     }
   });
+}
+
+function contractReview(run) {
+  const content = node("div");
+  function revision(title, operation) {
+    if (!operation) return node("div", {}, heading(title, "h4"), hint("Operation absent"));
+    const selection = operation.selected == null ? "Selection unknown" :
+      operation.selected ? "Selected" : "Not selected";
+    const execution = operation.executed == null ? "Execution unknown" :
+      operation.executed ? "Checks ran" : "No checks ran";
+    return node("div", {}, heading(title, "h4"),
+      hint([selection, execution, operation.incomplete ? "Incomplete" : null].filter(Boolean).join(" · ")),
+      operation.operation_id ? hint(`operationId ${operation.operation_id}`) : null,
+      node("ul", {}, operation.declared_responses.map(response => node("li", {},
+        code(response.status), " ", response.observed === true ? "Observed" :
+          response.observed === false ? "Not observed" : "Observation unknown",
+        response.media_types.length ? hint(`Declared media types ${response.media_types.join(", ")}`) : null,
+        response.observed_media_types.length ? hint(`Observed declarations ${response.observed_media_types.join(", ")}`) : null))),
+      operation.observed_responses.length ? node("ul", {}, operation.observed_responses.map(observed => node("li", {},
+        `HTTP ${observed.status} · ${observed.media_type ?? "Media type unknown"} · body check ${caption(observed.body_check)}`))) : null);
+  }
+  const load = button("Compare contract revisions", event => work(event.currentTarget, "Reading saved contract revisions…", async () => {
+    const comparison = await projectApi("contract-review", {run});
+    if (!content.isConnected) return;
+    const title = node("h3", {tabindex: -1}, "Contract inventory");
+    const reportState = {matched: "Revision verified", absent: "No report supplied", unknown: "Revision unknown", digest_mismatch: "Report belongs to another revision"};
+    replace(content, title,
+      hint(`Baseline evidence · ${reportState[comparison.baseline_report]}. Current evidence · ${reportState[comparison.current_report]}.`),
+      comparison.operations.map(item => node("details", {class: "details contract-operation"},
+        node("summary", {}, code(`${item.method} ${item.path_template}`), " · ", item.change,
+          item.operation_id_changed ? " · operationId changed" : ""),
+        node("div", {class: "junction"}, revision("Baseline", item.baseline), revision("Current", item.current)))));
+    title.focus();
+  }));
+  return node("details", {class: "details"}, node("summary", {}, "Contract and observed responses"),
+    hint("The inventory tracks declared operations. The run comparison tracks changes in observed evidence."), load, content);
 }
 
 function exceptionEditor(fingerprint, selectedRun, target) {

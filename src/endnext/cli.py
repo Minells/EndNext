@@ -18,6 +18,7 @@ from .branding import help_heading
 from .collaboration import publish as publish_shared
 from .collaboration import read_publication, revoke, serve
 from .contract import Contract
+from .contract_comparison import compare_contracts, describe_contract_comparison
 from .correlation import correlate, render_correlation
 from .dashboard import load_dashboard, publish_dashboard
 from .dashboard_html import render_dashboard
@@ -283,6 +284,16 @@ def main(argv: list[str] | None = None) -> int:
     diff_command.add_argument(
         "--summary-file", type=Path, help="Append a short Markdown comparison summary"
     )
+    contract_diff = commands.add_parser(
+        "contract-diff", help="Compare declared operations and observed responses."
+    )
+    contract_diff.add_argument("baseline", type=Path)
+    contract_diff.add_argument("current", type=Path)
+    contract_diff.add_argument("--baseline-report", type=Path)
+    contract_diff.add_argument("--current-report", type=Path)
+    contract_diff.add_argument(
+        "--format", choices=("text", "json", "markdown"), default="text"
+    )
     for command in (check, inspect, plan, suite, scan_command):
         command.add_argument(
             "contract", type=Path, help="Local OpenAPI 3.0 or 3.1 JSON or YAML document"
@@ -369,6 +380,18 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "correlate":
             joined = correlate(args.scan_report, args.resilience_report)
             print(render_correlation(joined, output_format=args.format))
+            return 0
+        if args.command == "contract-diff":
+            inventory = compare_contracts(
+                args.baseline, args.current, args.baseline_report, args.current_report
+            )
+            print(
+                json.dumps(inventory.document(), indent=2)
+                if args.format == "json"
+                else describe_contract_comparison(
+                    inventory, markdown=args.format == "markdown"
+                )
+            )
             return 0
         if args.command == "diff":
             exceptions = (

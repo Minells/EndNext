@@ -317,6 +317,33 @@ Existing failures and warnings remain visible in the summary. A passing assertio
 | `1` | A failing assertion | A new failure without an active exception, or a current failure with an expired exception |
 | `2` | Invalid input, execution error, or a blocking incomplete check | Invalid input, no comparable checks, or incomplete verification |
 
+### Compare declared operations
+
+```sh
+endnext contract-diff before.yaml after.yaml \
+  --baseline-report baseline.json --current-report current.json --format json
+```
+
+`contract-diff` inventories additions, removals, and common operations by method
+and exact path template. A path change appears as a removal and an addition.
+A changed `operationId` is shown as metadata. Review other compatibility changes
+with a dedicated tool such as [oasdiff](https://www.oasdiff.com/).
+
+`diff` asks what changed in observed verification and remains the CI gate.
+The separate `contract_comparison` v1 artifact asks which operations are
+declared and which status and media types appear in the supplied evidence.
+Reports are optional and their contract digests must match the corresponding
+revision to attribute any observations. Missing scope, missing status and
+legacy data appear as unknown. Observed status and media type are displayed
+independently of incomplete body checks. Exact status and media type matches
+take precedence over ranges and wildcards. `default` receives statuses without
+an exact or range declaration.
+
+In desktop **Runs**, open **Contract and observed responses** to read the
+stored revisions for the selected run and baseline. In GitHub Actions, pass
+both `baseline-contract` and `current-contract` to append the inventory to the
+job summary and produce `contract-diff.json`.
+
 ### Compatibility
 
 For automation, use the documented command names, options, exit codes, and

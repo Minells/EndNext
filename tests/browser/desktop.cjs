@@ -168,6 +168,12 @@ async function firstOfflineRun(page) {
   await page.getByRole("button", {name: "Review offline suite"}).click();
   await page.getByRole("button", {name: "Run offline suite", exact: true}).click();
   await visible(page.getByRole("heading", {name: "Case evidence"}));
+  await page.getByText("Contract and observed responses", {exact: true}).click();
+  await page.getByRole("button", {name: "Compare contract revisions"}).click();
+  await visible(page.getByRole("heading", {name: "Contract inventory"}));
+  const operation = page.locator(".contract-operation").filter({hasText: "GET /api/add"});
+  await operation.locator("summary").click();
+  await visible(operation.getByText(/HTTP 200.*application\/json.*body check executed/));
   return new URL(page.url()).hash;
 }
 
