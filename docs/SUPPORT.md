@@ -1,0 +1,15 @@
+# EndNext support
+
+| Surface | Supported inputs and distribution |
+| --- | --- |
+| Offline CLI and Python API | Python 3.12 or later. Main CI checks the CLI and Python API on Linux and macOS, with a separate offline wheel job on Windows. The source distribution is tested on Linux and macOS. |
+| Contracts | Local OpenAPI 3.0 and 3.1 JSON or JSON-compatible YAML up to 1 MiB. Bundle references from multiple files into a single document before importing. [Input formats](VALIDATOR.md) |
+| Saved evidence | CLI and desktop read evidence v1, v2, and v3. JSON run comparisons use the separate `baseline_diff` v1 format. [Compatibility and exit codes](../README.md#compatibility) |
+| macOS desktop | Local Apple Silicon builds use ad hoc signing. The packaged browser flow and a copied legacy archive were tested on the historical candidate. [Packaging](DESKTOP_PACKAGING.md) · [Historical evidence](PRODUCT_PLAN_VERIFICATION.md) |
+| Windows desktop | The installed offline flow passed on commit `a31c9d0`, whose tree was merged in `e91829a`. [Windows job](https://github.com/Minells/EndNext/actions/runs/47390800013) |
+| Live acquisition | EndNext limits live verification to selected GET cases on explicitly authorized literal loopback origins. Saved responses also support non-GET operations. [Local HTTP checks](../README.md#local-http-checks) |
+
+For a result that must open on another computer, export standalone HTML.
+The [candidate verification record](RELEASE_CANDIDATE.md) contains the
+historical framework corpus and the [maturity verification](VERIFICA_MATURITA.md)
+records the checks of the current development branch.

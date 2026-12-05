@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Start offline from a sample regression, a local OpenAPI file, or an evidence report. The Projects view shows recent runs and findings to recheck.
+- Run the saved-response and HTTPX quickstarts against installed Python distributions. See the [support matrix](docs/SUPPORT.md) for report versions and platform evidence.
+
 ## 0.1.0rc2
 
 ### Added

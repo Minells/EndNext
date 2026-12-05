@@ -71,7 +71,7 @@ def _check_offline_references(document: JsonObject) -> None:
             value = node.get(keyword)
             if isinstance(value, str) and not value.startswith("#"):
                 raise InputError(
-                    "External references are unsupported. Use same-document fragments."
+                    "External references are unsupported. Bundle the contract into one file with same-document fragments, then try again."
                 )
         if isinstance(node.get("$id"), str):
             raise InputError("Schema $id is unsupported in a single-document contract.")

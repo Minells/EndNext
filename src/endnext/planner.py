@@ -73,7 +73,9 @@ class PlanConfig:
         if not isinstance(cases, list):
             raise InputError("The plan cases must be an array of tables.")
         if len(cases) > MAX_CASES:
-            raise InputError("The plan exceeds the 256-case limit.")
+            raise InputError(
+                "The plan exceeds the 256-case limit. Split it into smaller suites, keep case names, and compare each suite with its own baseline."
+            )
         parsed = tuple(
             sorted(
                 (_parse_case(case, directory) for case in cases),
@@ -294,7 +296,9 @@ def build_plan(
         if case.fixture is not None and case.operation in config.selected
     }
     if len(fixture_paths) > MAX_FIXTURE_FILES:
-        raise InputError("The plan exceeds the 16-file fixture limit.")
+        raise InputError(
+            "The plan exceeds the 16-file fixture limit. Split it into smaller suites, keep case names, and compare each suite with its own baseline."
+        )
 
     operations = []
     used = 0

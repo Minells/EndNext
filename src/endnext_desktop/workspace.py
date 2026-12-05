@@ -247,7 +247,9 @@ class Workspace:
     ) -> JsonObject:
         selected = data.get("cases")
         if not isinstance(selected, list) or not selected or len(selected) > MAX_CASES:
-            raise InputError("Select between 1 and 256 cases.")
+            raise InputError(
+                "Select between 1 and 256 cases. For a larger suite, run smaller groups with the same case names and keep a baseline for each group."
+            )
         budget = data.get("budget", project["budget"])
         if type(budget) is not int or not 0 <= budget <= 20:
             raise InputError("Choose a budget from 0 to 20 requests.")

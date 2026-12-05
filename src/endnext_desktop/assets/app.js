@@ -154,7 +154,7 @@ function focusHeading(selector = "#view h1") {
   target.focus();
 }
 
-async function home(epoch) {
+async function home(epoch, openImport = false) {
   const projects = await api("projects");
   const [addressField, address] = field("Local service URL", "input", {type: "url", required: true, placeholder: "http://127.0.0.1:8000", autocomplete: "off", spellcheck: "false"});
   fieldHint(addressField, address, "Enter the service root, Swagger docs URL, or OpenAPI schema URL.");
@@ -174,7 +174,7 @@ async function home(epoch) {
   }}, addressField);
   const [uploadField, upload] = fileField("OpenAPI file", ".json,.yaml,.yml");
   upload.required = true;
-  const offline = node("details", {class: "details"}, node("summary", {}, "Import OpenAPI file"),
+  const offline = node("details", {class: "details", open: openImport}, node("summary", {}, "Import OpenAPI file"),
     form({label: "Import OpenAPI", async run() {
       const file = upload.files[0];
       const project = await inField(upload, async () => api("connect", {
@@ -227,11 +227,16 @@ async function home(epoch) {
                 previous.field ? [" · ", code(previous.field)] : null))))) : null) : null);
     })) : null;
   if (epoch !== pageEpoch) return;
-  view.replaceChildren(node("div", {class: "home"}, recent, node("section", {class: "connect", "aria-labelledby": "connect-title"},
-    node("h1", {id: "connect-title"}, "Connect an API"), connect, alternate, offline, reports,
+  const start = node("section", {class: "home-start"},
+    heading("Work offline"),
     node("div", {class: "example-start"}, node("a", {href: "#example/regression"}, "Try an offline example"),
-      hint("See what changed in a sample response. No setup required."))
-  )));
+      hint("See a changed response and its failing field.")),
+    offline, reports,
+    node("section", {class: "home-connect"}, heading("Connect an API"), connect, alternate));
+  view.replaceChildren(node("div", {class: "home"},
+    heading("Verify an API response", "h1"),
+    node("div", {class: "home-columns"}, recent, start)));
+  if (openImport) upload.focus();
 }
 
 function answerPanel(answer, {share, scope = answer.scope, metadata = "", actions = [], run = null} = {}) {
@@ -275,7 +280,8 @@ function readOnlyResult(result, title, scenario, document) {
       node("a", {href: "#example/" + key, "aria-current": key === scenario ? "page" : null}, label))) : null,
     answerPanel(result.answer, {share: result.share,
       metadata: scenario ? "Offline example · compared with a sample reference" : "Temporary result. Keep the report or save a standalone copy.",
-      actions: document ? [button("Download standalone HTML", event => work(event.currentTarget, "Preparing offline report…", async () => {
+      actions: scenario ? [node("a", {href: "#import-contract"}, "Import your OpenAPI file")] :
+        document ? [button("Download standalone HTML", event => work(event.currentTarget, "Preparing offline report…", async () => {
         download(await api("read-report", {document, format: "html"}));
       }))] : []}),
     heading("Case evidence"), result.cases.map(item =>
@@ -1158,10 +1164,10 @@ async function loadPage(focus = false) {
     if (focus) focusHeading();
     return;
   }
-  if (!id) {
+  if (!id || id === "import-contract") {
     state.project = null;
-    await home(epoch);
-    if (focus && epoch === pageEpoch) focusHeading();
+    await home(epoch, id === "import-contract");
+    if (!id && focus && epoch === pageEpoch) focusHeading();
     return;
   }
   let data;
