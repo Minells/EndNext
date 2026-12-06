@@ -1,11 +1,13 @@
 """Local GUI service, case planning, evidence and process boundary regression tests."""
 
+import hashlib
 import json
 import os
 import socket
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -664,6 +666,120 @@ def test_postman_import_uses_saved_examples_and_leaves_request_only_cases_incomp
         )
     finally:
         reopened.close()
+
+
+@pytest.mark.parametrize("kind", ["har", "postman"])
+def test_traffic_reimport_updates_the_same_case(desk, kind, monkeypatch):
+    contract = (EXAMPLES / "items.openapi.json").read_text()
+    project = desk.dispatch("/api/connect", {"document": contract})
+    call = project_actions(desk, project["id"])
+    filename = "items.har" if kind == "har" else "items.postman_collection.json"
+    original = (EXAMPLES / filename).read_text()
+    data = json.loads(original)
+    rows = data["log"]["entries"] if kind == "har" else data["item"][0]["item"]
+
+    def preview(document):
+        return call(f"{kind}-preview", document=document)
+
+    def save(document, assignments=None, **options):
+        return call(
+            f"{kind}-import",
+            document=document,
+            consent=True,
+            ticket=preview(document)["ticket"],
+            assignments=assignments or {},
+            **options,
+        )
+
+    token = preview(original)["ticket"]
+    with monkeypatch.context() as limited:
+        limited.setattr("endnext_desktop.workspace.MAX_CASES", 1)
+        with pytest.raises(InputError, match="256-case limit"):
+            call(f"{kind}-import", document=original, consent=True, ticket=token)
+    assert call("project")["cases"] == {}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(
+            pool.map(
+                lambda _: call(
+                    f"{kind}-import", document=original, consent=True, ticket=token
+                ),
+                range(2),
+            )
+        )
+    assert sorted(result["imported"] for result in results) == [0, 2]
+    names = sorted(call("project")["cases"])
+    assert names == [f"{kind}-case-1", f"{kind}-case-2"]
+    assert save(original)["imported"] == 0
+    assert save(json.dumps(data, sort_keys=True))["imported"] == 0
+    rows.reverse()
+    modified = json.dumps(data)
+    assert save(modified)["imported"] == 0
+    with pytest.raises(InputError, match="confirm"):
+        call(f"{kind}-import", document=modified, ticket=token, consent=True)
+    assert sorted(call("project")["cases"]) == names
+
+    def suite(expected):
+        run = call("run", kind="suite", cases=names)
+        assert finish(call, run)["exit_code"] == expected
+        return run["id"]
+
+    baseline = suite(2)
+    call("settings", baseline=baseline)
+    if kind == "har":
+        rows[1]["response"]["content"]["text"] = '{"quantity":"bad"}'
+    else:
+        rows[1]["response"][0]["body"] = '{"quantity":"bad"}'
+    changed = json.dumps(data)
+    option = preview(changed)["exchanges"][1]["cases"]["GET /items/{id}"]
+    assert option == {"candidates": names, "unchanged": ""}
+    with pytest.raises(InputError, match="different proposed case"):
+        save(changed, {"1": "new", "2": "update:unavailable"})
+    assert sorted(call("project")["cases"]) == names
+    with pytest.raises(InputError, match="before assigning"):
+        save(changed, {"1": "new"}, choices={"1": ""})
+    assert save(changed, {"2": f"update:{names[0]}"})["imported"] == 1
+    assert sorted(call("project")["cases"]) == names
+    failed = suite(1)
+    comparison = call("review", run=failed)["model"]["comparison"]["diff"]
+    (failure,) = [
+        item for item in comparison["changes"] if item["kind"] == "new_failure"
+    ]
+    assert failure["check"]["case"] == names[0]
+    assert failure["current"]["field"] == "/quantity"
+    assert call("project")["project"]["baseline"] == baseline
+    call("settings", baseline=failed)
+    assert save(original, {"1": f"update:{names[0]}", "2": "skip"})["imported"] == 1
+    resolved = call("review", run=suite(2))["model"]["comparison"]["diff"]
+    assert resolved["counts"]["resolved_failure"] == 1
+    assert sorted(call("project")["cases"]) == names
+    assert "traffic_sources" not in call("project")["project"]
+    assert "original_digest" not in call("offline-export")["text"]
+
+
+def test_reformatted_legacy_captures_need_an_explicit_choice(desk):
+    project = desk.dispatch(
+        "/api/connect", {"document": (EXAMPLES / "items.openapi.json").read_text()}
+    )
+    call = project_actions(desk, project["id"])
+    original = (EXAMPLES / "items.har").read_text()
+    digest = hashlib.sha256(original.encode()).hexdigest()[:12]
+    fixture = json.loads((EXAMPLES / "item-pass.json").read_text())
+    names = [f"har-{digest}-1", "har-000000000000-1"]
+    for name in names:
+        call("capture", document=json.dumps({**fixture, "case": name}), consent=True)
+    data = json.loads(original)
+    data["log"]["entries"].pop()
+    reformatted = json.dumps(data)
+    preview = call("har-preview", document=reformatted)
+    proposed = preview["exchanges"][0]["cases"]["GET /items/{id}"]
+    assert proposed == {"candidates": names, "unchanged": ""}
+    args = {"ticket": preview["ticket"], "document": reformatted, "consent": True}
+    assert (
+        call("har-import", **args, assignments={"1": f"update:{names[0]}"})["imported"]
+        == 1
+    )
+    assert sorted(call("project")["cases"]) == sorted(names)
+    assert call("har-import", **args, assignments={"1": "new"})["imported"] == 0
 
 
 def test_resilience_editor_seed_measurement_assessment_correlation(desk, demo):

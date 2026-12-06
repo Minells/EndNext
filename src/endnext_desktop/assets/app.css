@@ -17,7 +17,6 @@ input, select, textarea { inline-size: 100%; min-inline-size: 0; }
 button { cursor: pointer; }
 button:disabled { cursor: default; opacity: .65; }
 .primary { background: #e6ff52; color: #141618; border-color: #141618; font-weight: 600; }
-.connect .primary { margin-top: 1rem; }
 :focus-visible { outline: 3px solid var(--en-color-focus); outline-offset: 3px; }
 code, pre { font-family: var(--en-font-family-mono); overflow-wrap: anywhere; }
 .skip { position: absolute; inset: .5rem auto auto .5rem; translate: 0 -200%; background: var(--en-color-canvas); color: var(--en-color-text); padding: .5rem; }
@@ -38,9 +37,13 @@ textarea { resize: vertical; }
 summary { cursor: pointer; padding: .65rem 0; }
 .details { margin-block: .75rem; }
 .top a:focus-visible { outline-color: #e6ff52; }
-.home { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 25rem), 1fr)); gap: 2rem; align-items: start; }
-.home .connect { inline-size: 100%; }
-.projects { margin-block: clamp(1rem, 8vw, 6rem); }
+.home { margin-block: clamp(1rem, 4vw, 3rem); }
+.home-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 25rem), 1fr)); gap: 2rem; align-items: start; }
+.home-start { max-inline-size: 36rem; }
+.home-start > h2, .projects > h2 { margin-block-start: 0; }
+.home-start > details, .home-connect { border-block-start: 1px solid var(--en-color-border); margin-block: 0; }
+.home-start > details form { padding-block-end: 1rem; }
+.home-connect { margin-block-start: .5rem; }
 .project-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .75rem; border-block-start: 1px solid var(--en-color-border); padding: .75rem 0; }
 .project-row h3 { margin: .25rem 0; }
 .project-header h1 { margin-block: .625rem .375rem; }
@@ -153,7 +156,7 @@ pre { white-space: pre-wrap; }
 .answer-panel h2 { font-size: clamp(1.45rem, 3vw, 2rem); max-inline-size: 38ch; overflow-wrap: anywhere; text-wrap: balance; }
 .answer-panel p { margin-block: .45rem; max-inline-size: 72ch; }
 .answer-panel .case-actions { align-items: center; margin-block-start: .875rem; }
-.example-start { margin-block-start: 1rem; border-block-start: 1px solid var(--en-color-border); padding-block-start: 1rem; }
+.example-start { padding-block-end: .75rem; }
 .example-start a { display: inline-flex; min-block-size: 2.75rem; align-items: center; }
 .ready-guide strong { font-size: 1.125rem; }
 .recent-change { margin-block-start: .625rem; }

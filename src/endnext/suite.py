@@ -174,7 +174,7 @@ def run_suite(
     payload = json.dumps(report, separators=(",", ":"))
     if len(payload) + 1 > MAX_BYTES:
         raise InputError(
-            "The suite report exceeds 1 MiB. Split the plan into smaller suites."
+            "The suite report exceeds 1 MiB. Split the plan into smaller suites, keep the case names, and generate a matching baseline for each suite."
         )
     if output_format == "json":
         print(payload)

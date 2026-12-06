@@ -154,8 +154,91 @@ function focusHeading(selector = "#view h1") {
   target.focus();
 }
 
-async function home(epoch) {
-  const projects = await api("projects");
+function historyBrowser({initial, name, load, fields, row}) {
+  const results = node("div");
+  const status = node("p", {role: "status", class: "quiet"});
+  const controls = fields.map(([key, label, type]) => [key, ...field(label, "input", {type})]);
+  let cursor = initial?.next;
+  let filters = {};
+  const more = button(initial ? `Show more ${name}` : `Browse ${name}`, event => work(event.currentTarget, "Reading history…", async () => {
+    const page = await load({...filters, ...cursor});
+    if (!results.isConnected) return;
+    append(page);
+    if (!cursor) {
+      status.tabIndex = -1;
+      status.focus();
+    }
+  }), {hidden: Boolean(initial) && !cursor});
+  function append(page, reset = false) {
+    if (reset) results.replaceChildren();
+    results.append(...page.items.map(row));
+    cursor = page.next;
+    more.textContent = `Show more ${name}`;
+    more.hidden = !cursor;
+    status.textContent = results.children.length ? `${results.children.length} ${name} shown.` : `No matching ${name}.`;
+  }
+  if (initial) append(initial);
+  return node("div", {},
+    node("details", {class: "history-search"}, node("summary", {}, `Find ${name}`),
+      form({label: `Search ${name}`, pending: "Searching history…", async run() {
+        const requested = Object.fromEntries(controls.map(([key, , control]) => [key, control.value]));
+        const page = await load(requested);
+        if (!results.isConnected) return;
+        filters = requested;
+        append(page, true);
+      }}, controls.map(([, container]) => container))),
+    results, status, more);
+}
+
+function archiveTools() {
+  const [backupField, backupFolder] = field("New backup folder", "input", {required: true, autocomplete: "off", spellcheck: "false"});
+  const [sourceField, sourceFolder] = field("Saved backup folder", "input", {required: true, autocomplete: "off", spellcheck: "false"});
+  const [restoreField, restoreFolder] = field("New restored archive folder", "input", {required: true, autocomplete: "off", spellcheck: "false"});
+  const result = node("p", {role: "status"});
+  return node("details", {class: "details"},
+    node("summary", {}, "Back up or restore an archive"),
+    hint("A backup contains contracts, saved responses, settings, runs, baselines and exceptions. Saved responses can contain private data. Use absolute paths on this computer."),
+    form({label: "Create private backup", pending: "Copying the archive…", async run() {
+      const copy = await inField(backupFolder, () => api("backup", {destination: backupFolder.value}));
+      if (copy && result.isConnected) replace(result, "Backup saved in ", code(copy.destination), ".");
+    }}, backupField),
+    form({label: "Restore to a new archive", pending: "Validating the backup…", async run() {
+      const copy = await inField(restoreFolder, () => api("restore", {source: sourceFolder.value, destination: restoreFolder.value}));
+      if (copy && result.isConnected) replace(result, "Restored in ", code(copy.destination),
+        ". Open a separate desktop session with ENDNEXT_DATA_DIR set to this folder.");
+    }}, sourceField, restoreField), result);
+}
+
+function recentProjectRow(item) {
+  const run = item.recent;
+  const change = item.change;
+  const changeLabel = {FAIL: "Failure found", WARN: "Warning found", PASS: "Check now passes"};
+  return node("article", {class: "project-row"},
+    node("div", {}, node("h3", {}, node("a", {href: `#${item.id}/0`}, item.title)), item.origin ? code(item.origin) : "Offline project"),
+    run ? node("div", {class: "recent-history"},
+      node("div", {class: "recent-run"},
+        run.headline ? node("strong", {}, run.headline) : null,
+        hint(`${caption(run.state)} · ${run.scope} · ${runDate.format(new Date(run.started))}`),
+        button("Latest run", () => go(item.id, "Runs", run.id)),
+        run.kind !== "import" ? button("Run again", () => {
+          state.repeat = run;
+          go(item.id);
+        }) : null),
+      change ? node("div", {class: "recent-change"},
+        node("p", {}, node("strong", {}, changeLabel[change.verdict]), " · ", code(change.operation),
+          change.field ? [" · ", code(change.field)] : null),
+        change.unverified ? hint("Not rechecked in the latest run.") : null,
+        node("p", {}, node("a", {href: `#${item.id}/1/${change.run}`}, "Open change evidence"), " · ",
+          node("time", {datetime: change.started}, runDate.format(new Date(change.started))))) : null,
+      item.previous_unverified.length ? node("details", {class: "recent-change"},
+        node("summary", {}, "Other findings to recheck"),
+        node("ul", {class: "plain-list"}, item.previous_unverified.map(previous =>
+          node("li", {}, node("a", {href: `#${item.id}/1/${previous.run}`}, previous.operation,
+            previous.field ? [" · ", code(previous.field)] : null))))) : null) : null);
+}
+
+async function home(epoch, openImport = false) {
+  const projects = await api("project-list");
   const [addressField, address] = field("Local service URL", "input", {type: "url", required: true, placeholder: "http://127.0.0.1:8000", autocomplete: "off", spellcheck: "false"});
   fieldHint(addressField, address, "Enter the service root, Swagger docs URL, or OpenAPI schema URL.");
   let schemaOnly = false;
@@ -174,7 +257,7 @@ async function home(epoch) {
   }}, addressField);
   const [uploadField, upload] = fileField("OpenAPI file", ".json,.yaml,.yml");
   upload.required = true;
-  const offline = node("details", {class: "details"}, node("summary", {}, "Import OpenAPI file"),
+  const offline = node("details", {class: "details", open: openImport}, node("summary", {}, "Import OpenAPI file"),
     form({label: "Import OpenAPI", async run() {
       const file = upload.files[0];
       const project = await inField(upload, async () => api("connect", {
@@ -197,41 +280,25 @@ async function home(epoch) {
         location.hash = "report";
       }
     }}, fileFieldNode));
-  const recent = projects.length ? node("section", {class: "projects", "aria-labelledby": "recent-title"},
+  const recent = projects.items.length ? node("section", {class: "projects", "aria-labelledby": "recent-title"},
     node("h2", {id: "recent-title"}, "Recent projects"),
-    projects.map(item => {
-      const run = item.recent;
-      const change = item.change;
-      const changeLabel = {FAIL: "Failure found", WARN: "Warning found", PASS: "Check now passes"};
-      return node("article", {class: "project-row"},
-        node("div", {}, node("h3", {}, node("a", {href: `#${item.id}/0`}, item.title)), item.origin ? code(item.origin) : "Offline project"),
-        run ? node("div", {class: "recent-history"},
-          node("div", {class: "recent-run"},
-            run.headline ? node("strong", {}, run.headline) : null,
-            hint(`${caption(run.state)} · ${run.scope} · ${runDate.format(new Date(run.started))}`),
-            button("Latest run", () => go(item.id, "Runs", run.id)),
-            run.kind !== "import" ? button("Run again", () => {
-              state.repeat = run;
-              go(item.id);
-            }) : null),
-          change ? node("div", {class: "recent-change"},
-            node("p", {}, node("strong", {}, changeLabel[change.verdict]), " · ", code(change.operation),
-              change.field ? [" · ", code(change.field)] : null),
-            change.unverified ? hint("Not rechecked in the latest run.") : null,
-            node("p", {}, node("a", {href: `#${item.id}/1/${change.run}`}, "Open change evidence"), " · ",
-              node("time", {datetime: change.started}, runDate.format(new Date(change.started))))) : null,
-          item.previous_unverified.length ? node("details", {class: "recent-change"},
-            node("summary", {}, "Other findings to recheck"),
-            node("ul", {class: "plain-list"}, item.previous_unverified.map(previous =>
-              node("li", {}, node("a", {href: `#${item.id}/1/${previous.run}`}, previous.operation,
-                previous.field ? [" · ", code(previous.field)] : null))))) : null) : null);
+    historyBrowser({
+      initial: projects, name: "projects", load: query => api("project-list", query),
+      fields: [["title", "Project name", "search"], ["day", "Changed on", "date"], ["operation", "Project operation", "search"]],
+      row: recentProjectRow
     })) : null;
   if (epoch !== pageEpoch) return;
-  view.replaceChildren(node("div", {class: "home"}, recent, node("section", {class: "connect", "aria-labelledby": "connect-title"},
-    node("h1", {id: "connect-title"}, "Connect an API"), connect, alternate, offline, reports,
+  const start = node("section", {class: "home-start"},
+    heading("Work offline"),
     node("div", {class: "example-start"}, node("a", {href: "#example/regression"}, "Try an offline example"),
-      hint("See what changed in a sample response. No setup required."))
-  )));
+      hint("See a changed response and its failing field.")),
+    offline, reports,
+    node("section", {class: "home-connect"}, heading("Connect an API"), connect, alternate),
+    archiveTools());
+  view.replaceChildren(node("div", {class: "home"},
+    heading("Verify an API response", "h1"),
+    node("div", {class: "home-columns"}, recent, start)));
+  if (openImport) upload.focus();
 }
 
 function answerPanel(answer, {share, scope = answer.scope, metadata = "", actions = [], run = null} = {}) {
@@ -275,7 +342,8 @@ function readOnlyResult(result, title, scenario, document) {
       node("a", {href: "#example/" + key, "aria-current": key === scenario ? "page" : null}, label))) : null,
     answerPanel(result.answer, {share: result.share,
       metadata: scenario ? "Offline example · compared with a sample reference" : "Temporary result. Keep the report or save a standalone copy.",
-      actions: document ? [button("Download standalone HTML", event => work(event.currentTarget, "Preparing offline report…", async () => {
+      actions: scenario ? [node("a", {href: "#import-contract"}, "Import your OpenAPI file")] :
+        document ? [button("Download standalone HTML", event => work(event.currentTarget, "Preparing offline report…", async () => {
         download(await api("read-report", {document, format: "html"}));
       }))] : []}),
     heading("Case evidence"), result.cases.map(item =>
@@ -952,7 +1020,7 @@ async function loadReview(run, target) {
       `Checks ran on ${checkedOperations} of ${projectOperations} current project operations.` : result.answer.scope;
     const rerun = result.answer.case && run.kind !== "import" ? runCase(result.answer.case, {class: "primary"}) : null;
     replace(target, answerPanel(result.answer, {share: result.share, scope: scopeText, metadata, actions: [rerun], run}),
-      node("div", {id: "single-plan", tabindex: "-1"}), findings, operationCoverage, execution,
+      node("div", {id: "single-plan", tabindex: "-1"}), findings, operationCoverage, contractReview(run.id), execution,
       node("section", {}, heading("Case evidence", "h3"), filterField, items),
       node("details", {class: "details"}, node("summary", {}, "Run details"),
         node("dl", {class: "metadata"}, node("dt", {}, "Exact start time"), node("dd", {}, code(run.started)),
@@ -969,6 +1037,42 @@ async function loadReview(run, target) {
       focusHeading(".answer-panel h2");
     }
   });
+}
+
+function contractReview(run) {
+  const content = node("div");
+  function revision(title, operation) {
+    if (!operation) return node("div", {}, heading(title, "h4"), hint("Operation absent"));
+    const selection = operation.selected == null ? "Selection unknown" :
+      operation.selected ? "Selected" : "Not selected";
+    const execution = operation.executed == null ? "Execution unknown" :
+      operation.executed ? "Checks ran" : "No checks ran";
+    return node("div", {}, heading(title, "h4"),
+      hint([selection, execution, operation.incomplete ? "Incomplete" : null].filter(Boolean).join(" · ")),
+      operation.operation_id ? hint(`operationId ${operation.operation_id}`) : null,
+      node("ul", {}, operation.declared_responses.map(response => node("li", {},
+        code(response.status), " ", response.observed === true ? "Observed" :
+          response.observed === false ? "Not observed" : "Observation unknown",
+        response.media_types.length ? hint(`Declared media types ${response.media_types.join(", ")}`) : null,
+        response.observed_media_types.length ? hint(`Observed declarations ${response.observed_media_types.join(", ")}`) : null))),
+      operation.observed_responses.length ? node("ul", {}, operation.observed_responses.map(observed => node("li", {},
+        `HTTP ${observed.status} · ${observed.media_type ?? "Media type unknown"} · body check ${caption(observed.body_check)}`))) : null);
+  }
+  const load = button("Compare contract revisions", event => work(event.currentTarget, "Reading saved contract revisions…", async () => {
+    const comparison = await projectApi("contract-review", {run});
+    if (!content.isConnected) return;
+    const title = node("h3", {tabindex: -1}, "Contract inventory");
+    const reportState = {matched: "Revision verified", absent: "No report supplied", unknown: "Revision unknown", digest_mismatch: "Report belongs to another revision"};
+    replace(content, title,
+      hint(`Baseline evidence · ${reportState[comparison.baseline_report]}. Current evidence · ${reportState[comparison.current_report]}.`),
+      comparison.operations.map(item => node("details", {class: "details contract-operation"},
+        node("summary", {}, code(`${item.method} ${item.path_template}`), " · ", item.change,
+          item.operation_id_changed ? " · operationId changed" : ""),
+        node("div", {class: "junction"}, revision("Baseline", item.baseline), revision("Current", item.current)))));
+    title.focus();
+  }));
+  return node("details", {class: "details"}, node("summary", {}, "Contract and observed responses"),
+    hint("The inventory tracks declared operations. The run comparison tracks changes in observed evidence."), load, content);
 }
 
 function exceptionEditor(fingerprint, selectedRun, target) {
@@ -1041,6 +1145,12 @@ function runsView() {
         button("Use previous result as reference", event => work(event.currentTarget, "Saving reference…", () => setBaseline(candidate.id))));
     }).catch(() => {});
   }
+  const browser = historyBrowser({
+    name: "runs", load: query => projectApi("run-list", query),
+    fields: [["day", "Run date", "date"], ["operation", "Run operation", "search"]],
+    row: run => node("p", {}, node("a", {href: `#${state.project.id}/1/${run.id}`}, runLabel(run)),
+      run.id === state.project.baseline ? " · Baseline" : "")
+  });
   return node("div", {class: "runs-layout"}, detail,
     node("aside", {class: "run-tools", "aria-label": "Run history and baseline"},
       current?.has_evidence ? button(state.project.baseline === current.id ? "Remove baseline" : "Use as baseline", event =>
@@ -1048,7 +1158,7 @@ function runsView() {
       suggestion, node("details", {}, node("summary", {}, "Run history and baseline"),
         state.runs.length ? historyField : null,
         previous ? node("p", {}, node("a", {href: `#${state.project.id}/1/${previous.id}`}, "Open previous run")) : null,
-        saved.length ? form({label: "Save baseline", run: () => setBaseline(baseline.value)}, baselineField) : null),
+        saved.length ? form({label: "Save baseline", run: () => setBaseline(baseline.value)}, baselineField) : null, browser),
       node("details", {}, node("summary", {}, "Import evidence"), form({label: "Import report", async run() {
         const result = await projectApi("import-report", {document: await read(reportFile.files[0])});
         go(state.project.id, "Runs", result.id);
@@ -1125,7 +1235,7 @@ function render() {
 async function refreshRuns() {
   if (!state.project) return;
   const identifier = state.project.id;
-  const runs = await projectApi("history", {run: state.run});
+  const runs = await projectApi("history", {run: state.run, include_baseline: true});
   if (state.project?.id !== identifier) return;
   const previous = state.runs.find(run => run.id === state.run);
   state.runs = runs;
@@ -1158,15 +1268,15 @@ async function loadPage(focus = false) {
     if (focus) focusHeading();
     return;
   }
-  if (!id) {
+  if (!id || id === "import-contract") {
     state.project = null;
-    await home(epoch);
-    if (focus && epoch === pageEpoch) focusHeading();
+    await home(epoch, id === "import-contract");
+    if (!id && focus && epoch === pageEpoch) focusHeading();
     return;
   }
   let data;
   try {
-    data = await api("project", {project: id, run});
+    data = await api("project", {project: id, run, include_baseline: true});
   } catch (error) {
     if (!run || epoch !== pageEpoch) throw error;
     showUnavailableResult(error.message);
@@ -1247,25 +1357,50 @@ function trafficImport(kind) {
       });
       if (!result || file.files[0] !== selectedFile || !preview.isConnected) return;
       const choices = {};
+      const assignments = {};
       const title = node("h3", {tabindex: -1}, isHar ? "Archive preview" : "Collection preview");
       const rows = result.exchanges.map(item => {
+        const caseChoice = node("div");
+        const showCases = key => {
+          caseChoice.replaceChildren();
+          delete assignments[item.number];
+          const cases = item.cases[key];
+          if (!cases) return;
+          const [choose, control] = field(`Case for exchange ${item.number}`, "select", {}, [
+            cases.unchanged ? option("", `Keep ${cases.unchanged} unchanged`) :
+              option("skip", "Skip this exchange"),
+            option("new", "Add as a separate case"),
+            ...cases.candidates.filter(name => name !== cases.unchanged)
+              .map(name => option(`update:${name}`, `Update ${name}`))
+          ]);
+          if (!cases.candidates.length) control.value = "new";
+          assignments[item.number] = control.value;
+          control.addEventListener("change", () => { assignments[item.number] = control.value; });
+          caseChoice.append(choose);
+        };
         let operation = hint("No matching operation in this project.");
-        if (item.operations.length === 1) operation = code(item.operations[0]);
+        if (item.operations.length === 1) {
+          operation = code(item.operations[0]);
+          showCases(item.operations[0]);
+        }
         if (item.operations.length > 1) {
           const [choose, control] = field(`Operation for exchange ${item.number}`, "select", {}, [
             option("", "Skip ambiguous exchange", ""), ...item.operations.map(key => option(key, key))
           ]);
-          control.addEventListener("change", () => { choices[item.number] = control.value; });
+          control.addEventListener("change", () => {
+            choices[item.number] = control.value;
+            showCases(control.value);
+          });
           operation = choose;
         }
-        return node("li", {}, node("p", {}, `Exchange ${item.number} · ${item.method}`), operation,
+        return node("li", {}, node("p", {}, `Exchange ${item.number} · ${item.method}`), operation, caseChoice,
           hint(item.status == null ? "No saved response. You can attach one later." : `HTTP ${item.status} · ${
             item.withheld ? "Sensitive body withheld" : item.body_state === "complete" ? "JSON response available" : caption(item.body_state) + " body"}`));
       });
       replace(preview, title, node("ol", {class: "import-preview"}, rows),
         result.exchanges.some(item => item.operations.length) ?
           form({label: `Save ${itemName} cases`, async run() {
-            const saved = await projectApi(`${kind}-import`, {document, ticket: result.ticket, consent: true, choices});
+            const saved = await projectApi(`${kind}-import`, {document, ticket: result.ticket, consent: true, choices, assignments});
             if (!preview.isConnected) return;
             await loadPage();
             message.textContent = `${saved.imported} ${itemName} cases saved.`;

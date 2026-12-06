@@ -2,6 +2,8 @@
 
 import base64
 import binascii
+import hashlib
+import json
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -39,6 +41,7 @@ class Exchange:
     method: str
     operations: tuple[str, ...]
     observation: JsonObject | None
+    request_key: str
     withheld: bool = False
 
     def preview(self, number: int) -> JsonObject:
@@ -216,6 +219,100 @@ def _method(value: Json) -> str:
     )
 
 
+def _request_key(url: Json, path: str, body: Json) -> str:
+    # Only the local workspace uses this key. It never becomes a case name.
+    raw = url.get("raw") if isinstance(url, dict) else url
+    host, query = "", ""
+    if isinstance(raw, str):
+        try:
+            parts = urlsplit(raw)
+            host = parts.hostname or ""
+            query = parts.query
+        except ValueError:
+            pass
+    return hashlib.sha256(
+        json.dumps([host, path, query, body], sort_keys=True).encode()
+    ).hexdigest()
+
+
+def _observation_key(observation: JsonObject | None) -> str:
+    if observation is None:
+        return "null"
+    fields = {
+        key: observation[key]
+        for key in ("status", "media_type", "body_state", "body")
+        if key in observation
+    }
+    return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class SavedCapture:
+    name: str
+    observation_key: str
+    source: JsonObject | None
+
+
+def capture_index(project: JsonObject) -> dict[str, list[SavedCapture]]:
+    sources = project.get("traffic_sources", {})
+    cases, fixtures = project["cases"], project["fixtures"]
+    assert (
+        isinstance(sources, dict)
+        and isinstance(cases, dict)
+        and isinstance(fixtures, dict)
+    )
+    index: dict[str, list[SavedCapture]] = {}
+    for name, case in cases.items():
+        if not isinstance(case, dict) or case["source"] != "fixture":
+            continue
+        source = sources.get(name)
+        if not isinstance(source, dict) and not re.fullmatch(
+            r"(har|postman)-[0-9a-f]{12}-[0-9]+", name
+        ):
+            continue
+        saved = fixtures.get(str(case.get("fixture")))
+        key = _observation_key(saved if isinstance(saved, dict) else None)
+        index.setdefault(str(case["operation"]), []).append(
+            SavedCapture(name, key, source if isinstance(source, dict) else None)
+        )
+    return index
+
+
+def case_options(
+    exchange: Exchange,
+    saved: dict[str, list[SavedCapture]],
+    kind: str,
+    digest: str,
+    number: int,
+) -> JsonObject:
+    options: JsonObject = {}
+    incoming = _observation_key(exchange.observation)
+    for operation in exchange.operations:
+        captures = saved.get(operation, [])
+        matches: list[str] = []
+        same_file = ""
+        for capture in captures:
+            if capture.observation_key != incoming:
+                continue
+            source = capture.source
+            if source is None:
+                if capture.name == f"{kind}-{digest[:12]}-{number}":
+                    same_file = capture.name
+            elif (
+                source.get("kind") == kind
+                and source.get("request") == exchange.request_key
+            ):
+                matches.append(capture.name)
+                if source.get("digest") == digest and source.get("number") == number:
+                    same_file = capture.name
+        unchanged = same_file or (matches[0] if len(matches) == 1 else "")
+        options[operation] = {
+            "candidates": [capture.name for capture in captures],
+            "unchanged": unchanged,
+        }
+    return options
+
+
 def read_har(document: bytes, project: JsonObject) -> list[Exchange]:
     raw = _load(document, "HAR file")
     entries = _object(raw.get("log"), "log").get("entries")
@@ -229,9 +326,19 @@ def read_har(document: bytes, project: JsonObject) -> list[Exchange]:
         response = _object(row.get("response", {}), f"response at exchange {number}")
         content = _object(response.get("content", {}), f"content at exchange {number}")
         method = _method(request.get("method"))
-        candidates = _candidates(method, _path(request.get("url")), patterns)
+        url = request.get("url")
+        path = _path(url)
+        candidates = _candidates(method, path, patterns)
         observation, withheld = _observation(method, response, content, _har_time(row))
-        exchanges.append(Exchange(method, candidates, observation, withheld))
+        exchanges.append(
+            Exchange(
+                method,
+                candidates,
+                observation,
+                _request_key(url, path, request.get("postData")),
+                withheld,
+            )
+        )
     return exchanges
 
 
@@ -313,14 +420,20 @@ def read_postman(document: bytes, project: JsonObject) -> list[Exchange]:
         method = "GET"
         if isinstance(request, dict):
             method, url = _method(request.get("method", "GET")), request.get("url")
-        candidates = _candidates(method, _postman_path(url), patterns)
+        path = _postman_path(url)
+        candidates = _candidates(method, path, patterns)
         observation, withheld = _observation(
             method,
             {"status": response.get("code")},
             {"mimeType": _postman_media(response), "text": response.get("body")},
             None,
         )
-        exchanges.append(Exchange(method, candidates, observation, withheld))
+        body = request.get("body") if isinstance(request, dict) else None
+        exchanges.append(
+            Exchange(
+                method, candidates, observation, _request_key(url, path, body), withheld
+            )
+        )
     if not exchanges:
         raise InputError("Choose a Postman collection with at least one request.")
     return exchanges
