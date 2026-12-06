@@ -751,6 +751,12 @@ async function verifyTrafficImport(page, url, format) {
   await preview.click();
   await visible(page.getByText("HTTP 200 · JSON response available"));
   await visible(page.getByText("No saved response. You can attach one later."));
+  await nav.getByRole("link", {name: "Operations", exact: true}).click();
+  await nav.getByRole("link", {name: "Import / Export"}).click();
+  assert.equal(await save.count(), 0, "leaving the preview abandons the staged import");
+  await file.setInputFiles(source);
+  await preview.click();
+  await visible(page.getByText("HTTP 200 · JSON response available"));
   await save.click();
   await visible(page.getByText(har ? "2 archive cases saved." : "2 collection cases saved."));
   await nav.getByRole("link", {name: "Operations", exact: true}).click();

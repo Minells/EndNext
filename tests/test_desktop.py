@@ -669,7 +669,7 @@ def test_postman_import_uses_saved_examples_and_leaves_request_only_cases_incomp
 
 
 @pytest.mark.parametrize("kind", ["har", "postman"])
-def test_traffic_reimport_updates_the_same_case(desk, kind):
+def test_traffic_reimport_updates_the_same_case(desk, kind, monkeypatch):
     contract = (EXAMPLES / "items.openapi.json").read_text()
     project = desk.dispatch("/api/connect", {"document": contract})
     call = project_actions(desk, project["id"])
@@ -692,6 +692,11 @@ def test_traffic_reimport_updates_the_same_case(desk, kind):
         )
 
     token = preview(original)["ticket"]
+    with monkeypatch.context() as limited:
+        limited.setattr("endnext_desktop.workspace.MAX_CASES", 1)
+        with pytest.raises(InputError, match="256-case limit"):
+            call(f"{kind}-import", document=original, consent=True, ticket=token)
+    assert call("project")["cases"] == {}
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(
             pool.map(
