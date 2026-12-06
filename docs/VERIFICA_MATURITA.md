@@ -5,15 +5,15 @@ Tutte le prove tecniche locali usano dati sintetici. Le osservazioni
 dei partecipanti saranno raccolte con il protocollo della
 [issue #29](https://github.com/Minells/EndNext/issues/29).
 
-| Tappa | Revisione, ingresso e piattaforma | Esito |
-| --- | --- | --- |
-| M0 · Compatibilità | `e91829a`, CLI isolata, API desktop e Chromium 159.0.8154.6 su macOS 26.4.1 arm64 | Lettori v1/v2/v3, diff v1, codici 0/1/2, HTML offline e copia di archivio v1 verificati. WebKit 27.2 chiude il contesto alla prima pagina su questo host. |
-| M1 · Primo percorso | `a1ad284`, Chromium 159.0.8154.6 e wheel macOS arm64 | Esempio, risposta propria e seconda visita da archivio nuovo. I due quickstart del README sono passati da wheel, in una directory senza checkout. |
-| M2 · Reimportazione | `f3371c6`, pytest desktop e Chromium macOS arm64 | Due casi conservati su HAR e Postman. Regressione e risoluzione sullo stesso caso. |
-| M3 · Contratti e osservazioni | `8c7e401`, CLI, API desktop e Chromium macOS arm64 | Route rimossa e status dichiarato senza osservazione. L'inventario si aggiunge al riepilogo Action e il diff conserva il proprio esito. |
-| M4 · Evidenza nella PR | `fe24576`, driver Git, step Action e parser locali su macOS arm64 | Provenienza base, cinque esiti della ricetta, JUnit e SARIF 2.1.0 verificati. Il workflow ospitato richiede un'esecuzione autorizzata. |
-| M5 · Storico e ripristino | Da verificare | |
-| M6 · Candidata e pilota | Da verificare | |
+| Tappa | Commit | Comando o flusso | Piattaforma | Risultato e limite |
+| --- | --- | --- | --- | --- |
+| M0 · Compatibilità | `e91829a`, `97cefb2` | `probe.py`, gate core e desktop, browser con copia v1 | macOS 26.4.1 arm64, Chromium 159 | Baseline registrata per report v1/v2/v3, diff v1, codici 0/1/2, HTML offline e archivio v1. WebKit 27.2 chiudeva il contesto su questo host. |
+| M1 · Primo percorso | `a1ad284` | Home, esempio, file proprio, nuova visita. Quickstart del README su wheel. | macOS arm64, Chromium 159, Python 3.12.13 | Flussi verificati. La prova da 375 px controlla accesso da tastiera e focus. |
+| M2 · Reimportazione | `f3371c6`, `18ae68f` | `tests/test_desktop.py`, anteprima HAR/Postman in browser e riapertura di un archivio creato da main | macOS arm64, Chromium 159 | Due casi conservati dopo riformattazione e riordino. Regressione e risoluzione sullo stesso caso. Verificati consenso, doppio invio, abbandono e rollback. |
+| M3 · Contratti e risposte | `8c7e401` | `endnext contract-diff`, Runs e riepilogo Action | macOS arm64, Chromium 159 | `/health` rimossa, 404 senza osservazione, report associati tramite digest. Il diff osservato conserva l'esito. |
+| M4 · Evidenza nella PR | `fe24576` | `examples/ci/compare-fixtures.sh`, step Action, `endnext report --format junit` e `endnext report --format sarif` | macOS arm64, Bash, junitparser 4.0.2 | Driver verificato su cinque esiti, XML letto, SARIF verificato sullo schema 2.1.0. Workflow GitHub ospitato pendente. |
+| M5 · Storico e ripristino | `21d3819` | `tests/test_desktop_archive.py`, Runs, backup e ripristino nella Home | macOS arm64, Chromium 159 | Paginazione e isolamento verificati con 106 progetti e 252 run. Copia WAL verificata, v1 migrato, prova riaperta con finding e scadenza originali. |
+| M6 · Candidata e pilota | `7424461`, `18ae68f` | Gate statici e di copertura, due percorsi browser, installazione pulita e kit | macOS arm64 e Ubuntu 24.04 arm64 | Candidata locale e kit verificati. Installazione Windows, esecuzione dei workflow ospitati, firma Developer ID, pubblicazione e adozione reale pendenti. |
 
 ## M0
 
@@ -89,6 +89,15 @@ rollback di scelta invalida e archivio con nomi precedenti. Su HAR e Postman
 la variazione di `/quantity` compare con lo stesso nome di caso e la
 correzione la risolve. Il percorso browser completo verifica entrambi gli
 aggiornamenti selezionando il caso nell'anteprima.
+La prova `legacy-traffic-proof.py` ha preparato casi e baseline su
+`a31c9d0`, poi ha riaperto lo stesso archivio sulla candidata e aggiornato
+un caso per formato. Entrambi i confronti hanno mantenuto il nome precedente
+e mostrato il nuovo finding su `/quantity`.
+
+Al riesame M2, le prove confermavano il perimetro del primo incremento.
+Le 60–94 ore residue del piano erano una stima per il lavoro tecnico umano
+M3–M6. Il tempo dei collaudi automatici e l'attesa di runner e partecipanti
+non sono misure di quell'impegno.
 
 ## M3
 
@@ -126,3 +135,86 @@ backup in caso di interruzione, corruzione o schema futuro.
 Chromium apre il risultato nella copia ripristinata dal percorso
 Home, backup, ripristino e avvio su una directory indipendente.
 La ricerca delle operazioni usa i metadati dei run che la registrano.
+
+## M6
+
+### Codice e compatibilità
+
+Ruff, controllo formattazione e mypy strict passano da Python 3.12.13.
+`python -m pytest --cov --cov-report=term-missing --cov-report=xml` ha
+eseguito **505 test**, con **96,96%** di copertura core su soglia **96%**.
+Il comando desktop separato di `.github/workflows/main-ci.yml` ha
+eseguito **60 test** e raggiunto **73,12%** su soglia **70%**.
+Le prove finali mirate hanno aggiunto il rollback al limite di import
+e l'abbandono dell'anteprima senza scritture. Le prove dell'archivio
+esercitano errori di validazione e interruzioni durante la copia.
+I report di copertura indicano i rami ancora scoperti.
+
+`actionlint` 1.7.12 ha verificato Main CI, il workflow Windows e
+l'esempio per la PR. `pip-audit` 2.10.1 in modalità strict ha
+controllato 51 dipendenze senza segnalare vulnerabilità note.
+La suite M0 rieseguita su candidata ha mantenuto invariati 33 artefatti,
+compresa la tabella dei 24 esiti CLI. La sola differenza funzionale nel
+corpus è attesa. HAR e Postman importano 2 casi, poi 0 sullo stesso file
+e 0 sul file riserializzato. Lo storico di 250 run ha mantenuto
+l'apertura del risultato più vecchio per ID e la stessa risposta API
+da 101 righe.
+
+### Browser e tempi
+
+Su macOS, Chromium 159 ha verificato `node tests/browser/desktop.cjs`
+e `node tests/browser/dashboard.cjs`. Il percorso completo ha superato
+la prova di resilienza su loopback, la riapertura v1 e la matrice a
+375, 768 e 1440 px, zoom 200% e temi chiaro e scuro. Il percorso
+`ENDNEXT_BROWSER_FLOW=first-run` ha riaperto il risultato dopo una
+seconda visita e su una copia ripristinata. Test da tastiera e
+controlli di accessibilità fanno parte dei percorsi.
+
+WebKit 27.2 ha superato il percorso critico desktop con ripristino
+e il dashboard offline su Ubuntu 24.04 arm64. La prova ha usato
+`mcr.microsoft.com/playwright:v1.65.2-noble`, digest
+`sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5`,
+Node 26.14.0 e Python 3.12.3. Main CI fissa Node 26.13.0,
+Python 3.12.13 e Playwright 1.65.2 e prevede un job per motore
+su Ubuntu 24.04. L'esecuzione ospitata è ancora da osservare.
+
+| Mediana dopo un riscaldamento e cinque ripetizioni | Main | Candidata |
+| --- | ---: | ---: |
+| Importazione e apertura, 1.000 asserzioni | 107,9 ms | 108,1 ms |
+| Aggiornamento del filtro nel smoke | 1,7 ms | 19,8 ms |
+| Apertura del dettaglio | 32,7 ms | 33,3 ms |
+| API dello storico, 250 run con apertura per ID | 0,285 ms | 0,330 ms |
+
+Il filtro ha superato la soglia d'indagine del 20%. Nello stesso processo
+Chromium, 15 campioni per revisione in alternanza hanno dato 1,4 ms
+per la gestione sincrona dell'input su entrambe le versioni. Aspettando
+due frame, le mediane erano 33,3 e 33,4 ms. L'aumento del smoke
+iniziale non si è riprodotto nella prova controllata.
+
+### Distribuzione e adozione
+
+La revisione dei pacchetti è `7424461336ec92592d79965a71c1082271b07e0c`.
+`18ae68f` aggiorna solo il workflow e i collaudi. Wheel e sdist
+sono stati installati separatamente in directory vuote. Entrambi
+hanno eseguito i quickstart del README, rilevato `/quantity`
+con exit 1 e prodotto un HTML autonomo.
+Il bundle macOS arm64 estratto ha superato `codesign --verify --deep --strict`
+e le prove browser con archivio vuoto, ripristinato e v1. La firma è **ad hoc**.
+
+Gli artefatti locali sono in `output/maturity-2026-12-05` accanto
+ai worktree. `REVISION` identifica il sorgente e
+`shasum -a 256 -c SHA256SUMS` ha verificato tutti e quattro gli archivi.
+La cartella `evidence` contiene log, coperture, report di confronto
+e campioni dei tempi. Il [kit per i due team](PILOT.md) include fixture,
+due schede vuote e la prova sintetica della regressione con fixture
+mancante, verificata sulla wheel della candidata.
+
+- **Windows e GitHub Actions.** La candidata attende il runner Windows x64
+  e l'esecuzione dei workflow ospitati. Il risultato Windows sul commit
+  storico resta nella [matrice di supporto](SUPPORT.md).
+- **Distribuzione pubblica.** Restano la decisione del maintainer e,
+  per macOS, identità Developer ID autorizzata, notarizzazione e
+  verifica Gatekeeper.
+- **Adozione.** Nessun esito dei partecipanti è stato raccolto.
+  L'issue #29 richiede due prove reali, con tempi per il primo verdetto
+  e la diagnosi in PR.

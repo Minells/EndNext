@@ -4,6 +4,9 @@
 
 - Start offline from a sample regression, a local OpenAPI file, or an evidence report. The Projects view shows recent runs and findings to recheck.
 - Run the saved-response and HTTPX quickstarts against installed Python distributions. See the [support matrix](docs/SUPPORT.md) for report versions and platform evidence.
+- Reimport HAR and Postman captures into the same case and compare the updated observation with its saved baseline.
+- Compare declared contract operations and recorded responses offline. Add revision-bound source positions to SARIF or export JUnit for CI.
+- Browse older runs and restore a private workspace snapshot into a separate archive. See the [verification record](docs/VERIFICA_MATURITA.md) for the candidate and pilot status.
 
 ## 0.1.0rc2
 
