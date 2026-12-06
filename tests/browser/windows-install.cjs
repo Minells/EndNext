@@ -15,15 +15,16 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function main() {
   const data = await fs.mkdtemp(path.join(os.tmpdir(), "endnext-windows-"));
-  const lock = path.join(data, "instance.lock");
+  let directory = data;
+  const activeLock = () => path.join(directory, "instance.lock");
   const launch = (...args) => execFileSync(executable, args, {
-    cwd: data, env: {...process.env, ENDNEXT_DATA_DIR: data, ENDNEXT_NO_BROWSER: "1"},
+    cwd: directory, env: {...process.env, ENDNEXT_DATA_DIR: directory, ENDNEXT_NO_BROWSER: "1"},
     windowsHide: true, stdio: "ignore", timeout: 15_000,
   });
   async function open() {
     launch();
     for (let attempt = 0; attempt < 160; attempt++) {
-      const port = Number(await fs.readFile(lock, "utf8").catch(() => ""));
+      const port = Number(await fs.readFile(activeLock(), "utf8").catch(() => ""));
       if (port) {
         const origin = `http://127.0.0.1:${port}`;
         const response = await fetch(origin + "/health", {signal: AbortSignal.timeout(500)}).catch(() => null);
@@ -58,7 +59,7 @@ async function main() {
     await page.getByText("PASS 3", {exact: true}).waitFor();
     const savedRoute = new URL(page.url()).hash;
     launch("--quit");
-    assert.equal((await fs.readFile(lock, "utf8")).trim(), "", "shutdown releases the store");
+    assert.equal((await fs.readFile(activeLock(), "utf8")).trim(), "", "shutdown releases the store");
     origin = await open();
     await page.goto(origin + "/" + savedRoute);
     await page.getByText("PASS 3", {exact: true}).waitFor();
@@ -76,7 +77,22 @@ async function main() {
     } finally {
       await offline.close();
     }
-    console.log("Windows installed launcher opened, reused one service, reopened saved data and exported offline HTML.");
+    launch("--quit");
+    directory = path.join(data, "archive-v1");
+    await fs.mkdir(directory);
+    execFileSync("python", ["-c", [
+      "import sqlite3, sys",
+      "from contextlib import closing",
+      "with closing(sqlite3.connect(sys.argv[1])) as source, closing(sqlite3.connect(sys.argv[2])) as copy:",
+      "    source.backup(copy)",
+      "    copy.execute('DROP TABLE recent_findings')",
+      "    copy.execute('PRAGMA user_version=1')",
+      "    copy.commit()"
+    ].join("\n"), path.join(data, "projects.sqlite3"), path.join(directory, "projects.sqlite3")]);
+    origin = await open();
+    await page.goto(origin + "/" + savedRoute);
+    await page.getByText("PASS 3", {exact: true}).waitFor();
+    console.log("Windows installed launcher opened fresh, exported offline HTML and reopened a copied v1 archive.");
   } finally {
     await browser.close();
     launch("--quit");

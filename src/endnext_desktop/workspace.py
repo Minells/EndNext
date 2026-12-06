@@ -22,11 +22,11 @@ from endnext.planner import MAX_CASES
 from endnext.policy import Target
 from endnext.resilience_evidence import ProxyReference
 
-from . import recent
+from . import archive, history, recent
 from .actions import comparable_reference, review, saved_report
 from .example import example
 from .resilience import Resilience
-from .traffic import fixture_for, read_har, read_postman
+from .traffic import capture_index, case_options, fixture_for, read_har, read_postman
 
 _ID = re.compile(r"[0-9a-f]{32}")
 _PROFILE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}")
@@ -117,6 +117,7 @@ class Workspace:
         self.watchers: dict[str, Thread] = {}
         self.credentials: dict[tuple[str, str, str], str] = {}
         self.previews: dict[str, tuple[str, str, float, str]] = {}
+        self.traffic_previews: dict[str, tuple[str, bool]] = {}
         self._migrate()
         self._recover()
         self.resilience = Resilience(
@@ -239,6 +240,8 @@ class Workspace:
                 project["review_digest"] = prior.get("review_digest", prior["digest"])
             if prior["origin"] == project["origin"]:
                 project["prefix"] = prior["prefix"]
+            if "traffic_sources" in prior:
+                project["traffic_sources"] = prior["traffic_sources"]
         self._save(project, contract)
         return project
 
@@ -247,7 +250,9 @@ class Workspace:
     ) -> JsonObject:
         selected = data.get("cases")
         if not isinstance(selected, list) or not selected or len(selected) > MAX_CASES:
-            raise InputError("Select between 1 and 256 cases.")
+            raise InputError(
+                "Select between 1 and 256 cases. For a larger suite, run smaller groups with the same case names and keep a baseline for each group."
+            )
         budget = data.get("budget", project["budget"])
         if type(budget) is not int or not 0 <= budget <= 20:
             raise InputError("Choose a budget from 0 to 20 requests.")
@@ -465,6 +470,9 @@ class Workspace:
             assert isinstance(chosen, list)
             scope = {
                 "cases": data["cases"],
+                "operations": sorted(
+                    {string(object_value(case), "operation") for case in chosen}
+                ),
                 "kind": action,
                 "scope": "single case" if len(chosen) == 1 else "selection",
                 "digest": project["digest"],
@@ -571,16 +579,21 @@ class Workspace:
             )
         ]
 
-    def _with_requested_run(self, identifier: str, run: str) -> list[JsonObject]:
-        history = self._history(identifier)
-        if run and not any(entry["id"] == run for entry in history):
-            requested = self._history(identifier, run=run)
-            if not requested:
+    def _with_requested_run(
+        self, identifier: str, run: str, baseline: str
+    ) -> list[JsonObject]:
+        entries = self._history(identifier)
+        known = {entry["id"] for entry in entries if isinstance(entry.get("id"), str)}
+        for selected in dict.fromkeys((run, baseline)):
+            if not selected or selected in known:
+                continue
+            requested = self._history(identifier, run=selected)
+            if not requested and selected == run:
                 raise InputError(
                     "This saved run is no longer available. Return to projects or open the exported HTML."
                 )
-            history.extend(requested)
-        return history
+            entries.extend(requested)
+        return entries
 
     def _load_run(self, identifier: str, run: str) -> tuple[bytes | None, bytes | None]:
         row = self.db.execute(
@@ -590,6 +603,54 @@ class Workspace:
         if row is None:
             raise InputError("Choose a run from this project's history.")
         return row[0], row[1]
+
+    def _contract_review(self, project: JsonObject, run: str) -> JsonObject:
+        identifier = string(project, "id")
+        latest = string(project, "digest")
+        baseline = string(project, "baseline")
+        with tempfile.TemporaryDirectory(dir=self.work) as temp:
+            folder = Path(temp)
+            contracts: list[str] = []
+            report_options: list[str] = []
+            for side, run_id, fallback in (
+                ("baseline", baseline, string(project, "review_digest", latest)),
+                ("current", run, latest),
+            ):
+                report = self._load_run(identifier, run_id)[0] if run_id else None
+                digest = fallback
+                if report is not None:
+                    document = decode_json(report, "report")
+                    recorded = document.get("contract_digest")
+                    if isinstance(recorded, str) and re.fullmatch(
+                        r"sha256:[0-9a-f]{64}", recorded
+                    ):
+                        digest = recorded.removeprefix("sha256:")
+                    evidence = folder / f"{side}-evidence.json"
+                    evidence.write_bytes(report)
+                    report_options.extend((f"--{side}-report", str(evidence)))
+                revision = self.db.execute(
+                    "SELECT extension, document FROM revisions WHERE project=? AND digest=?",
+                    (identifier, digest),
+                ).fetchone()
+                if revision is None:
+                    revision = self.db.execute(
+                        "SELECT extension, document FROM revisions WHERE project=? AND digest=?",
+                        (identifier, fallback),
+                    ).fetchone()
+                if revision is None:
+                    raise InputError("The saved contract revision is unavailable.")
+                extension, document = revision
+                target = folder / f"{side}.{'yaml' if extension == 'yaml' else 'json'}"
+                target.write_bytes(document)
+                contracts.append(str(target))
+            return decode_json(
+                invoke(
+                    "cli",
+                    ["contract-diff", *contracts, *report_options, "--format", "json"],
+                    folder,
+                ),
+                "contract comparison",
+            )
 
     def _suggest_reference(self, identifier: str, run: str) -> JsonObject:
         row = self.db.execute(
@@ -753,6 +814,24 @@ class Workspace:
         if len(json.dumps(fixtures).encode()) > 16 * MAX_BYTES:
             raise InputError("Saved project fixtures exceed 16 MiB.")
 
+    def _recent_project(self, project: JsonObject) -> JsonObject:
+        identifier = string(project, "id")
+        runs = self._history(identifier, limit=1)
+        newest = string(runs[0], "id") if runs else ""
+        change = recent.latest(self.db, identifier, newest) if newest else None
+        return {
+            key: project[key]
+            for key in ("id", "title", "origin", "version", "baseline")
+        } | {
+            "recent": runs[0] if runs else None,
+            "change": change,
+            "previous_unverified": recent.previous_unverified(
+                self.db, identifier, newest, string(change, "run")
+            )
+            if change
+            else [],
+        }
+
     def dispatch(self, path: str, data: JsonObject) -> object:
         with self.lock:
             return self._dispatch(path, data)
@@ -770,39 +849,33 @@ class Workspace:
                 None,
             )
         if path == "/api/projects":
-            projects = []
-            for (payload,) in self.db.execute(
-                "SELECT payload FROM projects ORDER BY changed DESC, rowid DESC LIMIT 100"
-            ):
-                project = decode_json(payload.encode(), "project")
-                identifier = string(project, "id")
-                history = self._history(identifier, limit=1)
-                newest_run = string(history[0], "id") if history else ""
-                change = (
-                    recent.latest(self.db, identifier, newest_run)
-                    if newest_run
-                    else None
+            return [
+                self._recent_project(decode_json(payload.encode(), "project"))
+                for (payload,) in self.db.execute(
+                    "SELECT payload FROM projects ORDER BY changed DESC, rowid DESC LIMIT 100"
                 )
-                projects.append(
-                    {
-                        key: project[key]
-                        for key in ("id", "title", "origin", "version", "baseline")
-                    }
-                    | {
-                        "recent": history[0] if history else None,
-                        "change": change,
-                        "previous_unverified": recent.previous_unverified(
-                            self.db, identifier, newest_run, string(change, "run")
-                        )
-                        if change
-                        else [],
-                    }
-                )
-            return projects
+            ]
+        if path == "/api/project-list":
+            entries, next_page = history.project_page(self.db, data)
+            return {
+                "items": [self._recent_project(entry) for entry in entries],
+                "next": next_page,
+            }
+        if path == "/api/backup":
+            destination = string(data, "destination")
+            archive.backup(self.db, destination, self.root)
+            return {"destination": destination}
+        if path == "/api/restore":
+            destination = string(data, "destination")
+            archive.restore(string(data, "source"), destination, self.root)
+            return {"destination": destination}
         if path == "/api/connect":
             return self._connect(data)
         identifier = string(data, "project")
         project, contract = self._project(identifier)
+        history_baseline = (
+            string(project, "baseline") if data.get("include_baseline") is True else ""
+        )
         if path == "/api/project":
             profiles = project["profiles"]
             assert isinstance(profiles, list)
@@ -814,11 +887,14 @@ class Workspace:
             ]
             result = dict(project)
             result.pop("fixtures")
+            result.pop("traffic_sources", None)
             return {
                 "project": result,
                 "cases": self._cases(project),
                 "session_profiles": session_profiles,
-                "runs": self._with_requested_run(identifier, string(data, "run")),
+                "runs": self._with_requested_run(
+                    identifier, string(data, "run"), history_baseline
+                ),
             }
         if path.startswith("/api/resilience/"):
             previous = string(data, "run")
@@ -917,8 +993,12 @@ class Workspace:
             return self._preview(project, contract, data)
         if path == "/api/run":
             return self._run(project, contract, data)
+        if path == "/api/run-list":
+            return history.run_page(self.db, identifier, data)
         if path == "/api/history":
-            return self._with_requested_run(identifier, string(data, "run"))
+            return self._with_requested_run(
+                identifier, string(data, "run"), history_baseline
+            )
         if path == "/api/cancel":
             run = string(data, "run")
             self._load_run(identifier, run)
@@ -931,6 +1011,8 @@ class Workspace:
             return {"cancelled": True}
         if path == "/api/reference-suggestion":
             return self._suggest_reference(identifier, string(data, "run"))
+        if path == "/api/contract-review":
+            return self._contract_review(project, string(data, "run"))
         if path in {"/api/review", "/api/export"}:
             report, observation = self._load_run(identifier, string(data, "run"))
             if report is None:
@@ -956,7 +1038,18 @@ class Workspace:
             review(self.work, report, None, "", "text", None)
             with self.db:
                 run = uuid4().hex
-                metadata: JsonObject = {"kind": "import", "scope": "imported report"}
+                saved = saved_report(report)
+                operations = sorted(
+                    {
+                        f"{case.operation.method} {case.operation.path_template}"
+                        for case in saved.cases
+                    }
+                )
+                metadata: JsonObject = {
+                    "kind": "import",
+                    "scope": "imported report",
+                    "operations": [operation for operation in operations],
+                }
                 recent.record(self.db, 0, identifier, run, "complete", metadata, report)
                 self.db.execute(
                     "INSERT INTO runs VALUES (?, ?, ?, 'complete', ?, ?, NULL)",
@@ -987,41 +1080,118 @@ class Workspace:
         ticket = hashlib.sha256(
             f"{project['id']}:{project['digest']}:{kind}:{digest}".encode()
         ).hexdigest()
+        saved = capture_index(project)
+        proposals = [
+            case_options(item, saved, kind, digest, number)
+            for number, item in enumerate(exchanges, 1)
+        ]
         if preview:
+            while len(self.traffic_previews) >= 128:
+                del self.traffic_previews[next(iter(self.traffic_previews))]
+            nonce = secrets.token_hex(16)
+            self.traffic_previews[nonce] = (ticket, False)
             return {
-                "ticket": ticket,
+                "ticket": nonce,
                 "exchanges": [
-                    item.preview(number) for number, item in enumerate(exchanges, 1)
+                    item.preview(number) | {"cases": options}
+                    for number, (item, options) in enumerate(
+                        zip(exchanges, proposals, strict=True), 1
+                    )
                 ],
             }
-        if data.get("consent") is not True or data.get("ticket") != ticket:
+        nonce = string(data, "ticket")
+        previous_preview = self.traffic_previews.get(nonce)
+        if (
+            data.get("consent") is not True
+            or previous_preview is None
+            or previous_preview[0] != ticket
+        ):
             raise InputError(
                 "Preview this file and confirm saving the recognized exchanges."
             )
+        if previous_preview[1]:
+            return {"imported": 0}
         choices = object_value(data.get("choices", {}))
+        assignments = object_value(data.get("assignments", {}))
+        numbers = {str(number) for number in range(1, len(exchanges) + 1)}
+        if (choices.keys() | assignments.keys()) - numbers:
+            raise InputError("Choose only exchanges shown in this preview.")
         names = self._cases(project)
+        entries = object_value(project["cases"])
+        sources = object_value(project.setdefault("traffic_sources", {}))
+        occupied: set[str] = set()
         imported = 0
-        for number, item in enumerate(exchanges, 1):
+        serial = len(entries) + 1
+        for number, (item, options) in enumerate(
+            zip(exchanges, proposals, strict=True), 1
+        ):
             automatic = item.operations[0] if len(item.operations) == 1 else ""
-            selected = string(choices, str(number), automatic)
+            index = str(number)
+            selected = string(choices, index, automatic)
+            assignment = string(assignments, index)
             if not selected:
+                if assignment and assignment != "skip":
+                    raise InputError("Choose an operation before assigning a case.")
                 continue
-            if selected not in item.operations:
+            if selected not in options:
                 raise InputError(
                     "Choose one of the proposed operations for each ambiguous exchange."
                 )
-            name = f"{kind}-{digest[:12]}-{number}"
-            if name in names:
+            proposed = object_value(options[selected])
+            unchanged = string(proposed, "unchanged")
+            candidates = proposed["candidates"]
+            assert isinstance(candidates, list)
+            if assignment == "skip":
                 continue
-            entry: JsonObject = {
-                "case": {"name": name, "operation": selected, "source": "fixture"}
+            if not assignment and (unchanged or candidates):
+                if unchanged and unchanged in occupied:
+                    raise InputError(
+                        "Choose a different proposed case for each exchange."
+                    )
+                if unchanged:
+                    occupied.add(unchanged)
+                continue
+            if assignment.startswith("update:"):
+                name = assignment.removeprefix("update:")
+                if name not in candidates or name in occupied:
+                    raise InputError(
+                        "Choose a different proposed case for each exchange."
+                    )
+                occupied.add(name)
+                if name == unchanged:
+                    continue
+            elif assignment in ("", "new"):
+                while (name := f"{kind}-case-{serial}") in names:
+                    serial += 1
+                serial += 1
+            else:
+                raise InputError("Choose to add, update, or skip the exchange.")
+            previous = object_value(entries.get(name, {}))
+            case = {
+                **previous,
+                "name": name,
+                "operation": selected,
+                "source": "fixture",
             }
+            case.pop("fixture", None)
+            entry: JsonObject = {"case": case}
             if (fixture := fixture_for(item, selected, name)) is not None:
                 entry["observation"] = fixture
             self._save_case(project, entry)
+            original = object_value(sources.get(name, {})).get(
+                "original_digest", digest
+            )
+            sources[name] = {
+                "kind": kind,
+                "request": item.request_key,
+                "digest": digest,
+                "original_digest": original,
+                "number": number,
+            }
             imported += 1
         if imported:
             self._save(project, contract)
+        self.traffic_previews[nonce] = (ticket, True)
         return {"imported": imported}
 
     def _offline_import(

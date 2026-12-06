@@ -214,3 +214,36 @@ Lo storico cerca dalla più recente delle esecuzioni precedenti del progetto con
 ### Prova con persone
 
 Per misurare la comprensione, consegnare un report con una regressione e una verifica incompleta. Cronometrare dalla sua apertura finché la persona identifica il campo, la difformità e il perimetro. Obiettivo pilota: quattro persone su cinque entro 30 secondi senza assistenza. Per la prima verifica reale, partire dal servizio demo già avviato e misurare separatamente il tempo dall’apertura dell’app al risultato. Obiettivo pilota: quattro persone su cinque entro tre minuti. Registrare separatamente le richieste di aiuto, gli errori di interpretazione e il tempo di installazione.
+
+## Find and recover local evidence
+
+**Recent projects** shows the newest projects and findings first. Use
+**Find projects** to search by title, UTC update date, or declared operation.
+Open **Run history and baseline** in **Runs** to browse earlier pages or
+search by UTC start date and operation. Operation search uses saved metadata.
+Runs recorded before operation metadata was available can still be found by
+date, browse order, or their original link. Opening a run permits setting it
+as the baseline even when it predates the first page.
+
+In **Back up or restore an archive**, enter a new absolute folder outside
+the open workspace and choose **Create private backup**. The SQLite copy
+includes contracts, fixture bodies, revisions, persisted project settings,
+run evidence, baseline references and exception expiry dates. Session
+credentials, grants in separate stores and temporary worker files are outside
+the copy. Use standalone HTML when sharing an evidence result.
+
+To restore, select the backup folder and a different new destination.
+EndNext verifies the archive, migrates supported older versions, and marks
+runs that were active at backup time as interrupted. The original workspace
+and backup remain available. On a clean installation, start a separate
+session against the restored destination.
+
+```sh
+ENDNEXT_DATA_DIR="/absolute/path/to/restored" endnext-desktop
+```
+
+With a macOS application bundle, invoke its executable from a terminal with
+the same environment variable. On Windows, set
+`$env:ENDNEXT_DATA_DIR = 'C:\Users\you\EndNext restored'` in PowerShell before
+launching the installed executable. Open the saved run or local evidence
+link in the recovered session to verify the result.

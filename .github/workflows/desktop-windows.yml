@@ -2,10 +2,10 @@ name: Windows desktop package
 
 on:
   pull_request:
-    paths: ['desktop/**', 'src/**', 'tests/browser/windows-install.cjs', '.github/workflows/desktop-windows.yml']
+    paths: ['desktop/**', 'src/**', 'tests/browser/**', '.github/workflows/desktop-windows.yml']
   push:
     branches-ignore: [main]
-    paths: ['desktop/**', 'src/**', 'tests/browser/windows-install.cjs', '.github/workflows/desktop-windows.yml']
+    paths: ['desktop/**', 'src/**', 'tests/browser/**', '.github/workflows/desktop-windows.yml']
   workflow_dispatch:
 
 permissions:
@@ -24,6 +24,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26.13.0'
+          package-manager-cache: false
       - name: Build packaged application
         shell: pwsh
         run: |
@@ -40,10 +44,8 @@ jobs:
       - name: Exercise installed offline workflow in Chromium
         shell: pwsh
         run: |
-          $tools = Join-Path $env:RUNNER_TEMP 'endnext-browser-tools'
-          npm install --prefix $tools playwright
-          & (Join-Path $tools 'node_modules/.bin/playwright.cmd') install chromium
-          $env:NODE_PATH = Join-Path $tools 'node_modules'
+          npm ci --prefix tests/browser --ignore-scripts
+          & ./tests/browser/node_modules/.bin/playwright.cmd install chromium
           node tests/browser/windows-install.cjs "$env:ENDNEXT_INSTALLED"
       - name: Upload Windows zip
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

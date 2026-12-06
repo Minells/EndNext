@@ -15,7 +15,9 @@ __pycache__/
 /.coverage
 /.coverage.*
 /coverage.xml
+/coverage-desktop.xml
 /htmlcov/
+/tests/browser/node_modules/
 
 # Local editor and operating system files
 /.idea/

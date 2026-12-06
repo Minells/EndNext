@@ -102,8 +102,14 @@ async function captureMatrix(page, engine, label) {
 }
 
 async function verifyGuidedHome(page) {
+  const normalViewport = page.viewportSize();
+  await page.setViewportSize({width: 375, height: 800});
+  await accessibility(page);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   const started = performance.now();
-  await page.getByRole("link", {name: "Try an offline example"}).click();
+  const example = page.getByRole("link", {name: "Try an offline example"});
+  await example.focus();
+  await page.keyboard.press("Enter");
   const summary = page.getByRole("region", {name: "Verification summary"});
   await visible(summary.getByRole("heading", {name: /New failure.*quantity.*text.*whole number/}));
   console.log(`Offline example opened in ${Math.round(performance.now() - started)} ms`);
@@ -112,8 +118,10 @@ async function verifyGuidedHome(page) {
   await page.getByRole("link", {name: "Partial response"}).click();
   await visible(summary.getByRole("heading", {name: /need evidence/}));
   await visible(summary.getByText(/Inconclusive checks: 1/));
-  await page.getByRole("link", {name: "Back to projects"}).click();
-  await page.getByText("Open a saved result", {exact: true}).click();
+  await page.getByRole("link", {name: "Import your OpenAPI file"}).press("Enter");
+  const contractFile = await visible(page.getByLabel("OpenAPI file", {exact: true}));
+  assert.equal(await contractFile.evaluate(input => document.activeElement === input), true);
+  await page.getByText("Open a saved result", {exact: true}).press("Enter");
   const file = page.getByLabel("EndNext evidence JSON");
   const upload = data => file.setInputFiles({name: "saved.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(data))});
   await upload({schema_version: "invalid"});
@@ -142,6 +150,31 @@ async function verifyGuidedHome(page) {
   await page.getByRole("link", {name: "Back to projects"}).click();
   await visible(page.getByRole("heading", {name: "Connect an API"}));
   assert.equal(await page.locator(".project-row").count(), 0);
+  await page.setViewportSize(normalViewport);
+}
+
+async function firstOfflineRun(page) {
+  await page.getByRole("link", {name: "Try an offline example"}).click();
+  await visible(page.getByRole("heading", {name: /New failure.*quantity/}));
+  await page.getByRole("link", {name: "Import your OpenAPI file"}).click();
+  const examples = path.join(root, "examples/framework_corpus/django-ninja");
+  await page.getByLabel("OpenAPI file", {exact: true}).setInputFiles(path.join(examples, "openapi.json"));
+  await page.getByRole("button", {name: "Import OpenAPI", exact: true}).click();
+  await page.getByRole("button", {name: "Attach response", exact: true}).click();
+  await page.getByLabel("Response source").selectOption("file");
+  await page.getByLabel("Captured response file").setInputFiles(path.join(examples, "add.json"));
+  await page.getByRole("checkbox", {name: /Save this response body/}).check();
+  await page.getByRole("button", {name: "Save case"}).click();
+  await page.getByRole("button", {name: "Review offline suite"}).click();
+  await page.getByRole("button", {name: "Run offline suite", exact: true}).click();
+  await visible(page.getByRole("heading", {name: "Case evidence"}));
+  await page.getByText("Contract and observed responses", {exact: true}).click();
+  await page.getByRole("button", {name: "Compare contract revisions"}).click();
+  await visible(page.getByRole("heading", {name: "Contract inventory"}));
+  const operation = page.locator(".contract-operation").filter({hasText: "GET /api/add"});
+  await operation.locator("summary").click();
+  await visible(operation.getByText(/HTTP 200.*application\/json.*body check executed/));
+  return new URL(page.url()).hash;
 }
 
 async function flow(engine, service) {
@@ -160,6 +193,37 @@ async function flow(engine, service) {
     await accessibility(page);
     await page.screenshot({path: path.join(shots, `${engine.name()}-home.png`)});
     await verifyGuidedHome(page);
+    if (process.env.ENDNEXT_BROWSER_FLOW === "first-run") {
+      const saved = await firstOfflineRun(page);
+      await stop(desktop.proc);
+      desktop = await start(data);
+      await page.goto(desktop.url);
+      await page.getByRole("button", {name: "Latest run", exact: true}).click();
+      await visible(page.getByRole("heading", {name: "Case evidence"}));
+      assert.equal(new URL(page.url()).hash, saved);
+      await page.getByText("Run history and baseline", {exact: true}).click();
+      await page.getByRole("button", {name: "Browse runs", exact: true}).click();
+      await visible(page.locator(`a[href="${saved}"]`).last());
+      await page.getByRole("link", {name: "Projects", exact: true}).click();
+      await page.getByText("Back up or restore an archive", {exact: true}).click();
+      const backup = path.join(scratch, engine.name() + "-backup");
+      const restored = path.join(scratch, engine.name() + "-restored");
+      await page.getByLabel("New backup folder", {exact: true}).fill(backup);
+      await page.getByRole("button", {name: "Create private backup", exact: true}).click();
+      await visible(page.getByText("Backup saved in", {exact: false}));
+      await page.getByLabel("Saved backup folder", {exact: true}).fill(backup);
+      await page.getByLabel("New restored archive folder", {exact: true}).fill(restored);
+      await page.getByRole("button", {name: "Restore to a new archive", exact: true}).click();
+      await visible(page.getByText("Restored in", {exact: false}));
+      await stop(desktop.proc);
+      desktop = await start(restored);
+      await page.goto(desktop.url + saved);
+      await visible(page.getByRole("heading", {name: "Case evidence"}));
+      await accessibility(page);
+      await captureMatrix(page, engine.name(), "restored");
+      console.log(`${engine.name()} ${browser.version()}: offline example, own fixture, second visit and restored archive passed`);
+      return;
+    }
     await verifyConnectionRecovery(page, service);
     await connect(page, service + "/docs");
     await visible(page.getByRole("heading", {name: "Items", exact: true, level: 1}));
@@ -679,18 +743,43 @@ async function verifyTrafficImport(page, url, format) {
   await page.getByRole("button", {name: "Import OpenAPI", exact: true}).click();
   const nav = page.getByRole("navigation", {name: "Project"});
   await nav.getByRole("link", {name: "Import / Export"}).click();
-  await page.getByLabel(har ? "HTTP archive (HAR)" : "Postman collection", {exact: true}).setInputFiles(
-    path.join(root, har ? "examples/items.har" : "examples/items.postman_collection.json"));
-  await page.getByRole("button", {name: har ? "Preview HAR" : "Preview collection"}).click();
+  const file = page.getByLabel(har ? "HTTP archive (HAR)" : "Postman collection", {exact: true});
+  const preview = page.getByRole("button", {name: har ? "Preview HAR" : "Preview collection"});
+  const save = page.getByRole("button", {name: har ? "Save archive cases" : "Save collection cases"});
+  const source = path.join(root, har ? "examples/items.har" : "examples/items.postman_collection.json");
+  await file.setInputFiles(source);
+  await preview.click();
   await visible(page.getByText("HTTP 200 · JSON response available"));
   await visible(page.getByText("No saved response. You can attach one later."));
-  await page.getByRole("button", {name: har ? "Save archive cases" : "Save collection cases"}).click();
+  await nav.getByRole("link", {name: "Operations", exact: true}).click();
+  await nav.getByRole("link", {name: "Import / Export"}).click();
+  assert.equal(await save.count(), 0, "leaving the preview abandons the staged import");
+  await file.setInputFiles(source);
+  await preview.click();
+  await visible(page.getByText("HTTP 200 · JSON response available"));
+  await save.click();
   await visible(page.getByText(har ? "2 archive cases saved." : "2 collection cases saved."));
   await nav.getByRole("link", {name: "Operations", exact: true}).click();
   await page.getByRole("button", {name: "Review offline suite"}).click();
   await page.getByRole("button", {name: "Run offline suite", exact: true}).click();
   await visible(page.getByRole("heading", {name: "Some checks still need evidence"}));
   await visible(page.getByText("PASS 3", {exact: true}));
+  await page.getByRole("button", {name: "Use as baseline", exact: true}).click();
+  await nav.getByRole("link", {name: "Import / Export"}).click();
+  const data = JSON.parse(fs.readFileSync(source, "utf8"));
+  const changed = '{"quantity":"wrong"}';
+  if (har) data.log.entries[0].response.content.text = changed;
+  else data.item[0].item[0].response[0].body = changed;
+  await file.setInputFiles({name: har ? "capture.har" : "collection.json", mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(data))});
+  await preview.click();
+  await page.getByLabel("Case for exchange 1", {exact: true}).selectOption(`update:${format}-case-1`);
+  await save.click();
+  await visible(page.getByText(har ? "1 archive cases saved." : "1 collection cases saved."));
+  await nav.getByRole("link", {name: "Operations", exact: true}).click();
+  await page.getByRole("button", {name: "Review offline suite"}).click();
+  await page.getByRole("button", {name: "Run offline suite", exact: true}).click();
+  await visible(page.getByRole("heading", {name: /New failure.*quantity/}));
 }
 
 async function verifyMeasured(page, url, engine) {
@@ -829,10 +918,16 @@ async function verifyLegacyArchive(source) {
 }
 
 (async () => {
+  const engines = process.env.ENDNEXT_ENGINE === "chromium" ? [chromium] :
+    process.env.ENDNEXT_ENGINE === "webkit" ? [webkit] : [chromium, webkit];
+  if (process.env.ENDNEXT_BROWSER_FLOW === "first-run") {
+    for (const engine of engines) await flow(engine);
+    return;
+  }
   const demo = processFor(python, [path.join(root, "examples/desktop_demo.py"), "--port", "0", "--regression-file", regression, "--slow-file", slowCase]);
   const [bound] = await once(demo.stdout, "data");
   const service = `http://127.0.0.1:${Number(String(bound).trim())}`;
-  for (const engine of (process.env.ENDNEXT_ENGINE === "chromium" ? [chromium] : [chromium, webkit])) await flow(engine, service);
+  for (const engine of engines) await flow(engine, service);
   if (process.env.ENDNEXT_LEGACY_DATA_DIR) await verifyLegacyArchive(process.env.ENDNEXT_LEGACY_DATA_DIR);
 })().catch(error => {
   console.error(error);
