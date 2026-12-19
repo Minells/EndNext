@@ -5,7 +5,15 @@ from collections.abc import Iterator
 from pathlib import Path
 from uuid import UUID
 
-from .inputs import InputError, Json, JsonObject, decode_json, read_file, walk
+from .inputs import (
+    InputError,
+    Json,
+    JsonObject,
+    decode_json,
+    read_file,
+    read_report,
+    walk,
+)
 from .reporting import SavedReport
 
 _RESOURCE = {
@@ -59,7 +67,7 @@ def _resource(path: Path) -> tuple[str, str, str]:
 def link_telemetry(
     report_path: Path, trace_path: Path, resource_paths: list[Path]
 ) -> JsonObject:
-    report = decode_json(read_file(report_path, "report"), "report")
+    report = decode_json(read_report(report_path, "report"), "report")
     SavedReport.from_document(report)
     raw_id = report.get("run_id")
     try:

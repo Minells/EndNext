@@ -11,7 +11,7 @@ import yaml
 
 from endnext.cli import main
 from endnext.contract import Contract
-from endnext.inputs import MAX_BYTES
+from endnext.inputs import MAX_BYTES, MAX_CONTRACT_BYTES
 
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 CONTRACT = EXAMPLES / "items.openapi.json"
@@ -336,6 +336,7 @@ components:
                 "declared_security": [],
                 "request_media_types": [],
                 "response_media_types": {"200": ["application/json"]},
+                "required_query_parameters": [],
             }
         ],
     }
@@ -371,7 +372,7 @@ components:
         ),
         ("duplicate.yaml", "openapi: 3.1.0\nopenapi: 3.1.1", "duplicate YAML key"),
         ("cyclic.yml", "value: &cycle [*cycle]", "YAML aliases are unsupported"),
-        ("large.yaml", " " * (MAX_BYTES + 1), "1 MiB input limit"),
+        ("large.yaml", " " * (MAX_CONTRACT_BYTES + 1), "16 MiB input limit"),
     ],
 )
 def test_contract_input_error_is_reported_by_inspect(

@@ -1,7 +1,7 @@
 """Report data that contains no raw observation body or backend exceptions."""
 
 from collections.abc import Iterable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Literal
 from uuid import uuid4
 
@@ -22,6 +22,7 @@ class InventoryOperation:
     request_media_types: list[str]
     response_media_types: dict[str, list[str]]
     declared_security: SecurityRequirements | None
+    required_query_parameters: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

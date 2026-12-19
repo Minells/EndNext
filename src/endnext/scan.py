@@ -141,6 +141,7 @@ def scan(
                         configured[case.name],
                         config.auth_profiles,
                         record if proxy_run_id is not None else None,
+                        config.deny_statuses,
                     )
                 )
                 if on_case is not None:
@@ -171,6 +172,7 @@ def _scan_case(
     case: Case,
     profiles: dict[str, str],
     record: RecordCapture | None,
+    deny_statuses: frozenset[int] = frozenset({403}),
 ) -> ScanCase:
     source: Literal["live_http", "imported_fixture"] = (
         "live_http" if case.source == "http" else "imported_fixture"
@@ -188,8 +190,25 @@ def _scan_case(
         if not token:
             return _skipped(case, operation, source, "auth_credential_missing")
         if len(token) > 4096 or not _BEARER.fullmatch(token):
-            return _authorization_outcome(
-                case, operation, "ERROR", "auth_credential_invalid"
+            if case.checks_access:
+                return _authorization_outcome(
+                    case, operation, "ERROR", "auth_credential_invalid"
+                )
+            assertion = Assertion(
+                "case.preconditions",
+                "ERROR",
+                "A usable test credential.",
+                "auth_credential_invalid",
+            )
+            return ScanCase(
+                case.name,
+                operation,
+                source,
+                "ERROR",
+                "auth_credential_invalid",
+                assertion=assertion,
+                assertions=(assertion,),
+                auth_profile=case.auth_profile,
             )
     started = time.monotonic_ns() if record is not None else 0
     capture = transport.acquire(request, bearer_token=token)
@@ -202,8 +221,8 @@ def _scan_case(
         elapsed_ms = (time.monotonic_ns() - started + 999_999) // 1_000_000
         record(case.name, capture, elapsed_ms)
     outcome = (
-        _check_authorization(case, operation, capture)
-        if case.auth_profile is not None
+        _check_authorization(case, operation, capture, deny_statuses)
+        if case.checks_access
         else _check_capture(contract, operation, case, capture)
     )
     return replace(outcome, acquired_at=acquired_at)
@@ -215,7 +234,7 @@ def _skipped(
     source: Literal["live_http", "imported_fixture"],
     reason: str,
 ) -> ScanCase:
-    if case.auth_profile is not None:
+    if case.checks_access:
         return _authorization_outcome(case, operation, "SKIPPED", reason)
     assertion = Assertion(
         "case.preconditions", "SKIPPED", "An eligible live case.", reason
@@ -228,6 +247,7 @@ def _skipped(
         reason,
         assertion=assertion,
         assertions=(assertion,),
+        auth_profile=case.auth_profile,
     )
 
 
@@ -258,7 +278,10 @@ def _authorization_outcome(
 
 
 def _check_authorization(
-    case: Case, operation: Operation, capture: Acquisition
+    case: Case,
+    operation: Operation,
+    capture: Acquisition,
+    deny_statuses: frozenset[int] = frozenset({403}),
 ) -> ScanCase:
     # Authenticated responses may reflect a credential in their headers or body.
     status = capture.status
@@ -270,8 +293,8 @@ def _check_authorization(
         state = "ERROR"
     elif problem is not None:
         state = "INCONCLUSIVE"
-    elif 200 <= status <= 299 or status == 403:
-        observed = "deny" if status == 403 else "allow"
+    elif 200 <= status <= 299 or status in deny_statuses:
+        observed = "allow" if 200 <= status <= 299 else "deny"
         state = "PASS" if observed == case.expected_access else "FAIL"
         return _authorization_outcome(
             case,
@@ -282,11 +305,16 @@ def _check_authorization(
         )
     else:
         state = "INCONCLUSIVE"
+        hint = (
+            " If the service hides objects from other users, add 404 to deny_statuses."
+            if status == 404
+            else ""
+        )
         return _authorization_outcome(
             case,
             operation,
             state,
-            f"HTTP {status} does not establish an authenticated access outcome.",
+            f"HTTP {status} does not establish an authenticated access outcome.{hint}",
             status,
         )
     return _authorization_outcome(
@@ -314,8 +342,11 @@ def _check_capture(
             problem,
             assertion=assertion,
             assertions=(assertion,),
+            auth_profile=case.auth_profile,
         )
 
+    # An authenticated body may echo a credential. It is only decoded and
+    # validated here; findings keep declared field names and JSON types only.
     body: Json = None
     body_state: BodyState = "absent"
     if capture.problem is not None:
@@ -378,4 +409,5 @@ def _check_capture(
         capture.media_type,
         selected,
         assertions,
+        auth_profile=case.auth_profile,
     )

@@ -11,12 +11,14 @@ from uuid import uuid4
 from .coverage import Coverage
 from .evidence import Assertion, Verdict, counts, report_version
 from .inputs import (
-    MAX_BYTES,
+    MAX_REPORT_BYTES,
     InputError,
     JsonObject,
     acquisition_time,
     decode_json,
     read_file,
+    read_report,
+    size_label,
 )
 from .reporting import SavedReport
 
@@ -119,7 +121,7 @@ def apply_rule(
     store: Path, name: str, current: Path, engine_version: str
 ) -> tuple[str, int]:
     _, plugin = _load_rule(store, name)
-    raw = decode_json(read_file(current, "report"), "report")
+    raw = decode_json(read_report(current, "report"), "report")
     report = SavedReport.from_document(raw)
     _, revision, expected = _parse(plugin)
     entries = raw.get("cases", [raw])
@@ -198,8 +200,10 @@ def apply_rule(
             )
         )
     payload = json.dumps(derived, ensure_ascii=True, indent=2)
-    if len(payload) + 1 > MAX_BYTES:
-        raise InputError("The rule result exceeds the 1 MiB evidence limit.")
+    if len(payload) + 1 > MAX_REPORT_BYTES:
+        raise InputError(
+            f"The rule result exceeds the {size_label(MAX_REPORT_BYTES)} evidence limit."
+        )
     return payload, 1 if totals["FAIL"] else 2 if totals["INCONCLUSIVE"] or totals[
         "ERROR"
     ] else 0

@@ -10,7 +10,7 @@ import httpx
 
 from .answer import summarize
 from .dashboard import load_dashboard
-from .inputs import InputError, JsonObject, decode_json, read_file
+from .inputs import InputError, JsonObject, decode_json, read_report
 from .policy import Target
 from .share import summary
 
@@ -38,7 +38,7 @@ def explain(
             raise InputError("Choose a case present in the saved result.")
         answer = summarize(replace(dashboard, results=selected, comparison=None))
     facts = summary(
-        dashboard, answer, decode_json(read_file(current, "report"), "report")
+        dashboard, answer, decode_json(read_report(current, "report"), "report")
     )
     result: JsonObject = {"provider": "disabled", "evidence": facts}
     if not provider and not model_name and not send:

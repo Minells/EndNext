@@ -8,7 +8,15 @@ from typing import cast
 
 from .coverage import Coverage
 from .evidence import SCHEMA_RULE, VERDICTS, Assertion, Operation, Verdict, counts
-from .inputs import InputError, Json, JsonObject, decode_json, read_file, walk
+from .inputs import (
+    MAX_REPORT_NODES,
+    InputError,
+    Json,
+    JsonObject,
+    decode_json,
+    read_report,
+    walk,
+)
 
 
 @dataclass(frozen=True)
@@ -30,7 +38,7 @@ class SavedReport:
 
     @classmethod
     def load(cls, path: Path, *, identify_artifact: bool = False) -> "SavedReport":
-        document = decode_json(read_file(path, "report"), "report")
+        document = decode_json(read_report(path, "report"), "report")
         if identify_artifact:
             kind = document.get("kind")
             if kind == "baseline_diff":
@@ -45,7 +53,7 @@ class SavedReport:
 
     @classmethod
     def from_document(cls, obj: JsonObject) -> "SavedReport":
-        for _ in walk(obj, "report"):
+        for _ in walk(obj, "report", MAX_REPORT_NODES):
             pass
         version = obj.get("schema_version")
         if version not in ("1", "2", "3"):

@@ -11,8 +11,8 @@ from yaml.events import AliasEvent
 from yaml.nodes import MappingNode, Node
 
 from .inputs import (
+    MAX_CONTRACT_NODES,
     MAX_DEPTH,
-    MAX_NODES,
     InputError,
     Json,
     JsonObject,
@@ -36,7 +36,7 @@ class _ContractLoader(yaml.SafeLoader):
 
     def compose_node(self, parent: Node | None, index: int) -> Node:
         self.nodes += 1
-        if self.depth > MAX_DEPTH or self.nodes > MAX_NODES:
+        if self.depth > MAX_DEPTH or self.nodes > MAX_CONTRACT_NODES:
             raise InputError("The contract exceeds the input structure limit.")
         if self.check_event(AliasEvent):
             raise InputError(
@@ -96,7 +96,7 @@ def decode_contract(path: Path, data: bytes) -> JsonObject:
     if not isinstance(obj, dict):
         raise InputError("The contract must be a YAML mapping.")
     result = cast(JsonObject, obj)
-    for node in walk(result, "contract"):
+    for node in walk(result, "contract", MAX_CONTRACT_NODES):
         if isinstance(node, float) and not math.isfinite(node):
             raise InputError("The contract contains a non-finite number.")
     return result

@@ -134,8 +134,14 @@ def test_plan_fixture_budget_and_cache(tmp_path, monkeypatch):
 
     with pytest.raises(InputError, match="256-case"):
         configure(["one.json"] * 257)
-    with pytest.raises(InputError, match="16-file"):
-        build_plan(inventory, configure([f"{i}.json" for i in range(17)]))
+    for i in range(3):
+        (tmp_path / f"{i}.json").write_bytes(PASS.read_bytes())
+    monkeypatch.setattr(
+        "endnext.planner.MAX_FIXTURE_TOTAL_BYTES", 2 * len(PASS.read_bytes())
+    )
+    with pytest.raises(InputError, match="in total"):
+        build_plan(inventory, configure([f"{i}.json" for i in range(3)]))
+    monkeypatch.undo()
     fixture = tmp_path / "one.json"
     fixture.write_bytes(PASS.read_bytes())
     seen = []

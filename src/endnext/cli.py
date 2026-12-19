@@ -698,6 +698,11 @@ def _show_inventory(inventory: Inventory, output_format: str) -> None:
             )
         if entry.declared_security is not None:
             print("  Operation security " + json.dumps(entry.declared_security))
+        if entry.required_query_parameters:
+            print(
+                "  Required query "
+                + _terminal(", ".join(entry.required_query_parameters))
+            )
 
 
 def _operation_name(operation: Operation) -> str:
@@ -705,6 +710,19 @@ def _operation_name(operation: Operation) -> str:
     if operation.operation_id:
         name += f" ({operation.operation_id})"
     return _terminal(name)
+
+
+_PLAN_REMEDIES = {
+    "authentication_required": (
+        "add auth_profile with expected_status to check the authenticated response"
+    ),
+    "required_query_parameters_missing": (
+        "set query_parameters for each required query parameter listed by inspect"
+    ),
+    "path_parameters_missing_or_invalid": (
+        "set path_parameters for every placeholder in the path template"
+    ),
+}
 
 
 def _show_plan(plan: Plan, output_format: str) -> None:
@@ -720,14 +738,16 @@ def _show_plan(plan: Plan, output_format: str) -> None:
         if not entry.cases:
             print("  No cases configured.")
         for case in entry.cases:
-            profile = (
-                f" · {case.auth_profile} expects {case.expected_access}"
-                if case.auth_profile
-                else ""
-            )
+            profile = ""
+            if case.auth_profile and case.expected_access is not None:
+                profile = f" · {case.auth_profile} expects {case.expected_access}"
+            elif case.auth_profile:
+                profile = f" · {case.auth_profile} expects HTTP {case.expected_status}"
             if case.reason is not None:
+                remedy = _PLAN_REMEDIES.get(case.reason)
                 print(
                     f"  SKIPPED {case.name} [{case.source}]{profile} · {case.reason.replace('_', ' ')}"
+                    + (f" · {remedy}" if remedy else "")
                 )
             else:
                 print(
@@ -736,6 +756,13 @@ def _show_plan(plan: Plan, output_format: str) -> None:
                 )
                 for rule in case.candidate_rules:
                     print(f"    {rule.rule} · {rule.condition}")
+    if any(
+        case.expected_access is not None
+        for entry in plan.operations
+        for case in entry.cases
+    ):
+        statuses = ", ".join(str(status) for status in plan.deny_statuses)
+        print(f"Access cases treat HTTP {statuses} as deny.")
     print(
         f"{len(plan.operations)} operations · {plan.cases_planned} planned cases · "
         f"{plan.cases_skipped} skipped · {plan.requests_planned}/{plan.request_budget} requests · "

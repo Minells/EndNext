@@ -9,7 +9,13 @@ from urllib.parse import quote
 import yaml
 from yaml.nodes import MappingNode, Node, ScalarNode
 
-from .inputs import InputError, decode_json, read_file
+from .inputs import (
+    MAX_CONTRACT_BYTES,
+    InputError,
+    decode_json,
+    read_file,
+    read_report,
+)
 from .yaml_input import decode_contract
 
 
@@ -49,7 +55,7 @@ class SourceLocations:
             raise InputError(
                 "Choose a v1 source map with a repository-relative OpenAPI path and SHA-256 digest."
             )
-        evidence = decode_json(read_file(report, "report"), "report")
+        evidence = decode_json(read_report(report, "report"), "report")
         digest = evidence.get("contract_digest")
         if digest is None:
             return cls(reason="report_revision_unknown")
@@ -60,7 +66,7 @@ class SourceLocations:
             source = root / relative
             if source.resolve(strict=True) != source:
                 return cls(reason="source_path_is_indirect")
-            document = read_file(source, "source contract")
+            document = read_file(source, "source contract", MAX_CONTRACT_BYTES)
         except (OSError, RuntimeError, InputError):
             return cls(reason="source_unavailable")
         if f"sha256:{hashlib.sha256(document).hexdigest()}" != expected:
