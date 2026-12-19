@@ -209,9 +209,13 @@ e campioni dei tempi. Il [kit per i due team](PILOT.md) include fixture,
 due schede vuote e la prova sintetica della regressione con fixture
 mancante, verificata sulla wheel della candidata.
 
-- **Windows e GitHub Actions.** La candidata attende il runner Windows x64
-  e l'esecuzione dei workflow ospitati. Il risultato Windows sul commit
-  storico resta nella [matrice di supporto](SUPPORT.md).
+- **Windows e GitHub Actions.** Il workflow **Windows desktop package** è
+  verde sui runner ospitati dal 4 dicembre 2026 (windows-2025). Dal 19
+  dicembre prova anche Windows PowerShell 5.1, file marcati come scaricati,
+  protocollo `endnext://`, aggiornamento sopra un'app in esecuzione e
+  percorsi non ASCII. Restano da provare su una macchina reale SmartScreen,
+  Smart App Control e Defender con eseguibili non firmati. Il risultato
+  Windows sul commit storico resta nella [matrice di supporto](SUPPORT.md).
 - **Distribuzione pubblica.** Restano la decisione del maintainer e,
   per macOS, identità Developer ID autorizzata, notarizzazione e
   verifica Gatekeeper.

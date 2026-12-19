@@ -15,8 +15,13 @@ if ((Test-Path -LiteralPath $InstallDirectory) -and -not (Test-Path -LiteralPath
     throw 'Choose a new folder or an existing EndNext installation.'
 }
 if (Test-Path -LiteralPath $installed) {
-    $result = Start-Process -FilePath $installed -ArgumentList '--quit' -Wait -PassThru
-    if ($result.ExitCode -ne 0) { throw 'Close EndNext before replacing the installation.' }
+    # Start-Process uses ShellExecute, which waits on the security prompt for downloaded files.
+    $start = New-Object Diagnostics.ProcessStartInfo $installed, '--quit'
+    $start.UseShellExecute = $false
+    $quit = [Diagnostics.Process]::Start($start)
+    if (-not $quit.WaitForExit(15000) -or $quit.ExitCode -ne 0) {
+        throw 'Close EndNext before replacing the installation.'
+    }
 }
 $nonce = [Guid]::NewGuid().ToString('N')
 $stage = Join-Path $parent ".endnext-staging-$nonce"
