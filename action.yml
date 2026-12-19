@@ -11,6 +11,14 @@ inputs:
     description: Path to an optional TOML finding exceptions policy.
     required: false
     default: ''
+  baseline-contract:
+    description: Optional OpenAPI document for the baseline revision.
+    required: false
+    default: ''
+  current-contract:
+    description: Optional OpenAPI document for the current revision.
+    required: false
+    default: ''
   artifact-name:
     description: Name of the output artifact. Use a distinct name for each comparison in a run.
     required: false
@@ -52,6 +60,8 @@ runs:
         ENDNEXT_BASELINE: ${{ inputs.baseline }}
         ENDNEXT_CURRENT: ${{ inputs.current }}
         ENDNEXT_EXCEPTIONS: ${{ inputs.exceptions }}
+        ENDNEXT_BASELINE_CONTRACT: ${{ inputs.baseline-contract }}
+        ENDNEXT_CURRENT_CONTRACT: ${{ inputs.current-contract }}
       run: |
         args=(diff --format json)
         if [[ -n "$ENDNEXT_EXCEPTIONS" ]]; then
@@ -79,6 +89,22 @@ runs:
         fi
         if [[ ! -s "$evidence/diagnostics.txt" ]]; then
           rm -- "$evidence/diagnostics.txt"
+        fi
+        if [[ -n "$ENDNEXT_BASELINE_CONTRACT" && -n "$ENDNEXT_CURRENT_CONTRACT" ]]; then
+          inventory=(contract-diff --baseline-report "$ENDNEXT_BASELINE" --current-report "$ENDNEXT_CURRENT")
+          if "$ENDNEXT_WORK_DIR/venv/bin/endnext" "${inventory[@]}" --format json -- "$ENDNEXT_BASELINE_CONTRACT" "$ENDNEXT_CURRENT_CONTRACT" \
+            > "$evidence/contract-diff.json" 2> "$evidence/contract-diagnostics.txt"; then
+            rm -- "$evidence/contract-diagnostics.txt"
+            if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+              "$ENDNEXT_WORK_DIR/venv/bin/endnext" "${inventory[@]}" --format markdown -- "$ENDNEXT_BASELINE_CONTRACT" "$ENDNEXT_CURRENT_CONTRACT" \
+                >> "$GITHUB_STEP_SUMMARY" || printf 'Contract overview unavailable. See the JSON artifact.\n' >> "$GITHUB_STEP_SUMMARY"
+            fi
+          else
+            rm -- "$evidence/contract-diff.json"
+            if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+              printf 'Contract overview unavailable. See the contract diagnostics artifact.\n' >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
         fi
         printf 'exit-code=%s\n' "$status" >> "$GITHUB_OUTPUT"
     - name: Upload comparison evidence

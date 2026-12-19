@@ -4,7 +4,8 @@ import os
 import re
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from typing import Literal
 
 from .contract import Contract
@@ -42,6 +43,7 @@ class ScanCase:
     assertion: Assertion | None = None
     assertions: tuple[Assertion, ...] = ()
     auth_profile: str | None = None
+    acquired_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -191,12 +193,20 @@ def _scan_case(
             )
     started = time.monotonic_ns() if record is not None else 0
     capture = transport.acquire(request, bearer_token=token)
+    acquired_at = (
+        datetime.now(UTC).isoformat(timespec="seconds")
+        if capture.status is not None
+        else None
+    )
     if record is not None and transport.sent:
         elapsed_ms = (time.monotonic_ns() - started + 999_999) // 1_000_000
         record(case.name, capture, elapsed_ms)
-    if case.auth_profile is not None:
-        return _check_authorization(case, operation, capture)
-    return _check_capture(contract, operation, case, capture)
+    outcome = (
+        _check_authorization(case, operation, capture)
+        if case.auth_profile is not None
+        else _check_capture(contract, operation, case, capture)
+    )
+    return replace(outcome, acquired_at=acquired_at)
 
 
 def _skipped(

@@ -7,6 +7,7 @@ from html import escape
 from importlib.resources import files
 from typing import Literal
 
+from .answer import summarize
 from .coverage import Coverage
 from .dashboard import ChangeEvidence, Comparison, Dashboard, Evidence
 from .evidence import VERDICTS, Operation
@@ -200,6 +201,7 @@ def _assertion(evidence: Evidence) -> str:
     metadata = (
         _meta("Case", case.name)
         + _meta("Rule", assertion.rule)
+        + _meta("Rule provenance", assertion.provenance)
         + _meta("Source", case.source)
         + _meta("Fixture", case.fixture)
         + _meta("Auth profile", case.auth_profile)
@@ -239,11 +241,15 @@ def _detail(
         reported = f'<p class="evidence-role">{role} {_state(assertion.verdict)}</p>'
         if change.current is None:
             other = (
-                '<p class="notice">This check is missing from the current report.</p>'
+                '<p class="notice">The current schema check no longer found this problem.</p>'
+                if finding.kind == "resolved_failure"
+                else '<p class="notice">This check is missing from the current report.</p>'
             )
         elif change.baseline is None:
             other = (
-                '<p class="muted notice">This check is missing from the baseline.</p>'
+                '<p class="muted notice">The baseline schema check did not find this problem.</p>'
+                if finding.baseline and finding.baseline.verdict == "PASS"
+                else '<p class="muted notice">This check is missing from the baseline.</p>'
             )
         else:
             other = (
@@ -407,6 +413,7 @@ def _comparison(model: Comparison, current: SavedReport) -> str:
 
 
 def render_dashboard(model: Dashboard) -> str:
+    answer = summarize(model)
     style = _ASSETS.joinpath("tokens.css").read_text(encoding="utf-8")
     style += _ASSETS.joinpath("dashboard.css").read_text(encoding="utf-8")
     script = _ASSETS.joinpath("dashboard.js").read_text(encoding="utf-8")
@@ -445,6 +452,11 @@ def render_dashboard(model: Dashboard) -> str:
       <a href="#results" data-view-link>Results</a>{compare_link}
     </nav>
   </div>
+  <section class="answer" aria-label="Verification summary">
+    <h2>{_text(answer.title)}</h2>
+    <p>{_text(answer.context)}</p><p>{_text(answer.scope)} {_text(answer.limits)}</p>
+    <p>{_text(answer.next_step)}</p>
+  </section>
   {comparison}
   {_results(model)}
 </main>

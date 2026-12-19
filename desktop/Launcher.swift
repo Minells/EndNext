@@ -5,6 +5,8 @@ final class Launcher: NSObject, NSApplicationDelegate {
     private var timer: Timer?
     private var deadline = Date.distantPast
     private var checking = false
+    private var didLaunch = false
+    private var pendingResult: String?
     private lazy var dataDirectory: URL = {
         if let override = ProcessInfo.processInfo.environment["ENDNEXT_DATA_DIR"] {
             return URL(fileURLWithPath: override, isDirectory: true)
@@ -28,7 +30,17 @@ final class Launcher: NSObject, NSApplicationDelegate {
         endNext.submenu = application
         menu.addItem(endNext)
         NSApplication.shared.mainMenu = menu
+        didLaunch = true
         start()
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let link = urls.last?.absoluteString,
+              link.range(of: #"^endnext://result/[0-9a-f]{32}/[0-9a-f]{32}$"#, options: .regularExpression) != nil else { return }
+        let parts = link.split(separator: "/").suffix(2)
+        guard let project = parts.first, let run = parts.last else { return }
+        pendingResult = "#\(project)/1/\(run)"
+        if didLaunch { reopen() }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows visible: Bool) -> Bool {
@@ -89,8 +101,9 @@ final class Launcher: NSObject, NSApplicationDelegate {
                       let data,
                       let value = (try? JSONSerialization.jsonObject(with: data)) as? [String: String],
                       value["application"] == "EndNext",
-                      let window = URL(string: "http://127.0.0.1:\(port)/") else { return }
+                      let window = URL(string: "http://127.0.0.1:\(port)/\(self.pendingResult ?? "")") else { return }
                 self.timer?.invalidate()
+                self.pendingResult = nil
                 NSWorkspace.shared.open(window)
             }
         }.resume()

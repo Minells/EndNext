@@ -1,0 +1,17 @@
+endnext-evidence:
+  image: python:3.12
+  script:
+    - python -m pip install .  # Use a pinned wheel in the consuming repository.
+    - |
+      state=0
+      endnext suite endnext-evidence/contract.json endnext-evidence/suite.toml --format json > current.json || state=$?
+      test -s current.json || exit "$state"
+      endnext report current.json --format junit > endnext-junit.xml
+      endnext diff baseline.json current.json --format json > endnext-diff.json
+  artifacts:
+    when: always
+    reports:
+      junit: endnext-junit.xml
+    paths:
+      - current.json
+      - endnext-diff.json

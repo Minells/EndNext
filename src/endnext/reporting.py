@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import cast
 
 from .coverage import Coverage
-from .evidence import VERDICTS, Assertion, Operation, Verdict, counts
+from .evidence import SCHEMA_RULE, VERDICTS, Assertion, Operation, Verdict, counts
 from .inputs import InputError, Json, JsonObject, decode_json, read_file, walk
 
 
@@ -48,7 +48,7 @@ class SavedReport:
         for _ in walk(obj, "report"):
             pass
         version = obj.get("schema_version")
-        if version not in ("1", "2"):
+        if version not in ("1", "2", "3"):
             raise InputError("Unsupported EndNext report schema version.")
         cases = obj.get("cases")
         entries: tuple[ReportCase, ...]
@@ -59,7 +59,7 @@ class SavedReport:
         else:
             raise InputError("The report contains invalid cases.")
         actual = counts(assertion for case in entries for assertion in case.assertions)
-        if version == "2":
+        if version in ("2", "3"):
             declared = obj.get("counts")
             if (
                 not isinstance(declared, dict)
@@ -88,19 +88,41 @@ def _text(value: Json) -> str:
     return value
 
 
-def _assertion(obj: JsonObject) -> Assertion:
+def _assertion(obj: JsonObject, version: Json) -> Assertion:
     verdict = obj.get("verdict")
     if verdict not in VERDICTS:
         raise InputError("The report contains an unknown verdict.")
     field = obj.get("field")
     observed_type = obj.get("observed_type")
+    provenance = obj.get("provenance")
+    rule = _text(obj.get("rule"))
+    constraint = obj.get("constraint") if version == "3" else None
+    truncated = obj.get("truncated", False) if version == "3" else False
+    if (
+        type(truncated) is not bool
+        or (
+            constraint is not None
+            and (
+                rule != SCHEMA_RULE
+                or verdict != "FAIL"
+                or not isinstance(field, str)
+                or not isinstance(constraint, str)
+                or not re.fullmatch(r"[a-f0-9]{64}", constraint)
+            )
+        )
+        or (truncated and constraint is None)
+    ):
+        raise InputError("The report contains invalid schema finding metadata.")
     return Assertion(
-        _text(obj.get("rule")),
+        rule,
         verdict,
         _text(obj.get("expectation")),
         _text(obj.get("reason")),
         _text(field) if field is not None else None,
         observed_type if isinstance(observed_type, str) else None,
+        constraint,
+        truncated,
+        provenance if isinstance(provenance, str) else None,
     )
 
 
@@ -118,11 +140,13 @@ def _case(obj: JsonObject, version: Json) -> ReportCase:
     profile = obj.get("auth_profile")
     raw_assertions = obj.get("assertions")
     if isinstance(raw_assertions, list):
-        assertions = tuple(_assertion(_object(item)) for item in raw_assertions)
+        assertions = tuple(
+            _assertion(_object(item), version) for item in raw_assertions
+        )
     elif version == "1" and "verdict" in obj:
-        assertions = (_assertion(obj),)
+        assertions = (_assertion(obj, version),)
     elif version == "1" and isinstance(obj.get("assertion"), dict):
-        assertions = (_assertion(_object(obj.get("assertion"))),)
+        assertions = (_assertion(_object(obj.get("assertion")), version),)
     elif version == "1" and obj.get("state") in VERDICTS:
         assertions = (
             Assertion(
@@ -172,6 +196,10 @@ def render(saved: SavedReport, *, markdown: bool) -> str:
     if saved.requests_sent is not None:
         summary += f" · {saved.requests_sent} requests sent"
     lines = [summary]
+    if any(
+        assertion.truncated for case in saved.cases for assertion in case.assertions
+    ):
+        lines.append("Schema findings were truncated. Additional problems may remain.")
     if saved.coverage is not None:
         lines.extend(("", saved.coverage.summary()))
     lines.append("")
@@ -197,7 +225,9 @@ def render(saved: SavedReport, *, markdown: bool) -> str:
             values = (
                 case.name,
                 operation,
-                source,
+                f"{source} · {assertion.provenance}"
+                if assertion.provenance
+                else source,
                 assertion.verdict,
                 assertion.rule,
                 assertion.field or "",

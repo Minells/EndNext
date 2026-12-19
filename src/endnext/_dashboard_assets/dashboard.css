@@ -327,3 +327,12 @@ tbody a { display: inline-flex; align-items: center; min-block-size: 2rem; max-i
   .workspace-bar a[aria-current="true"], tbody tr:has([aria-current="true"]) th { border-color: Highlight; }
   .enhanced .detail-header { border-block-start-color: Highlight; }
 }
+
+.answer {
+  max-inline-size: 65ch;
+  margin-block: 1rem 2rem;
+  padding-inline-start: 1rem;
+  border-inline-start: 3px solid var(--en-color-text);
+}
+.answer h2 { font-size: clamp(1.35rem, 3vw, 2rem); text-wrap: balance; }
+.answer p { margin-block-start: .4rem; }

@@ -1,0 +1,13 @@
+{
+  "data": {
+    "__schema": {
+      "queryType": {"name": "Query"},
+      "types": [
+        {"kind": "OBJECT", "name": "Query", "fields": [{"name": "item", "type": {"kind": "OBJECT", "name": "Item"}}]},
+        {"kind": "OBJECT", "name": "Item", "fields": [
+          {"name": "quantity", "type": {"kind": "NON_NULL", "ofType": {"kind": "SCALAR", "name": "Int"}}}
+        ]}
+      ]
+    }
+  }
+}

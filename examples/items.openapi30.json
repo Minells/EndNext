@@ -1,0 +1,43 @@
+{
+  "openapi": "3.0.4",
+  "info": {"title": "Items (OpenAPI 3.0)", "version": "1.0.0"},
+  "paths": {
+    "/items/{id}": {
+      "get": {
+        "parameters": [{"in": "path", "name": "id", "required": true, "schema": {"type": "string"}}],
+        "responses": {"200": {"$ref": "#/components/responses/Item"}}
+      }
+    },
+    "/items": {
+      "post": {
+        "requestBody": {"$ref": "#/components/requestBodies/NewItem"},
+        "responses": {"200": {"$ref": "#/components/responses/Item"}}
+      }
+    }
+  },
+  "components": {
+    "responses": {
+      "Item": {
+        "description": "Item response",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Item"}}}
+      }
+    },
+    "requestBodies": {
+      "NewItem": {
+        "required": true,
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NewItem"}}}
+      }
+    },
+    "schemas": {
+      "Item": {
+        "type": "object",
+        "required": ["quantity", "draftCode"],
+        "properties": {
+          "quantity": {"type": "integer", "nullable": true, "minimum": 0, "exclusiveMinimum": true},
+          "draftCode": {"type": "string", "writeOnly": true}
+        }
+      },
+      "NewItem": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}}
+    }
+  }
+}

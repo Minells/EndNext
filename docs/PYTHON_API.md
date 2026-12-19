@@ -1,7 +1,7 @@
 # Offline Python API v1
 
 Python extensions can validate captured responses through `endnext.api_v1`.
-Install EndNext in the extension's environment. Load a local OpenAPI 3.1
+Install EndNext in the extension's environment. Load a local OpenAPI 3.0 or 3.1
 contract with `FixtureChecker(contract)` and call `check(fixture)` for each
 local JSON response fixture. Both paths accept `str` or `pathlib.Path`. Each
 checker validates the contract once for sequential use. Create a new checker

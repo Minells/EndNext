@@ -1,0 +1,14 @@
+{
+  "file": [
+    {
+      "name": "items.proto",
+      "package": "items.v1",
+      "syntax": "proto3",
+      "messageType": [
+        {"name": "GetItemRequest", "field": [{"name": "id", "number": 1, "label": "LABEL_OPTIONAL", "type": "TYPE_STRING"}]},
+        {"name": "Item", "field": [{"name": "quantity", "number": 1, "label": "LABEL_OPTIONAL", "type": "TYPE_INT32"}]}
+      ],
+      "service": [{"name": "Items", "method": [{"name": "GetItem", "inputType": ".items.v1.GetItemRequest", "outputType": ".items.v1.Item"}]}]
+    }
+  ]
+}

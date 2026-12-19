@@ -1,0 +1,54 @@
+name: Windows desktop package
+
+on:
+  pull_request:
+    paths: ['desktop/**', 'src/**', 'tests/browser/**', '.github/workflows/desktop-windows.yml']
+  push:
+    branches-ignore: [main]
+    paths: ['desktop/**', 'src/**', 'tests/browser/**', '.github/workflows/desktop-windows.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installed-desktop:
+    runs-on: windows-latest
+    timeout-minutes: 18
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26.13.0'
+          package-manager-cache: false
+      - name: Build packaged application
+        shell: pwsh
+        run: |
+          python -m pip install . -r desktop/requirements-build.txt
+          ./desktop/build-windows.ps1
+      - name: Install from an extracted archive outside the checkout
+        shell: pwsh
+        run: |
+          $expanded = Join-Path $env:RUNNER_TEMP 'EndNext extracted'
+          $installed = Join-Path $env:RUNNER_TEMP 'EndNext installed'
+          Expand-Archive -LiteralPath 'dist/desktop-windows/EndNext-Windows-x64.zip' -DestinationPath $expanded
+          & (Join-Path $expanded 'install-windows.ps1') -InstallDirectory $installed
+          "ENDNEXT_INSTALLED=$(Join-Path $installed 'EndNext.exe')" >> $env:GITHUB_ENV
+      - name: Exercise installed offline workflow in Chromium
+        shell: pwsh
+        run: |
+          npm ci --prefix tests/browser --ignore-scripts
+          & ./tests/browser/node_modules/.bin/playwright.cmd install chromium
+          node tests/browser/windows-install.cjs "$env:ENDNEXT_INSTALLED"
+      - name: Upload Windows zip
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: EndNext-Windows-x64
+          path: dist/desktop-windows/EndNext-Windows-x64.zip

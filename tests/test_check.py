@@ -35,9 +35,10 @@ from unittest.mock import patch
 attempts = []
 foreign = sys.argv[1]
 package = find_spec("openapi_spec_validator")
-metaschema_uri = (
-    Path(package.origin).parent / "resources" / "schemas" / "v3.1" / "schema.json"
-).as_uri()
+metaschema_uris = {
+    (Path(package.origin).parent / "resources" / "schemas" / version / "schema.json").as_uri()
+    for version in ("v3.0", "v3.1")
+}
 original_open = urllib.request.OpenerDirector.open
 
 def guarded(event, args):
@@ -48,7 +49,7 @@ def guarded(event, args):
         attempts.append(event)
         raise OSError("test I/O blocked")
 def block_url(opener, request, *args, **kwargs):
-    if getattr(request, "full_url", request) == metaschema_uri:
+    if getattr(request, "full_url", request) in metaschema_uris:
         return original_open(opener, request, *args, **kwargs)
     attempts.append("url")
     raise OSError("test I/O blocked")
@@ -91,6 +92,43 @@ def write_json(path, value):
 def assert_no_sentinel(stdout, stderr):
     assert SENTINEL not in stdout
     assert SENTINEL not in stderr
+
+
+def test_openapi_30_response_semantics_and_local_request_references(tmp_path):
+    contract = EXAMPLES / "items.openapi30.json"
+    inventory = run_cli("inspect", contract, "--format", "json", offline=True)
+    assert inventory.returncode == 0, inventory.stderr
+    operations = json.loads(inventory.stdout)["operations"]
+    post = next(item for item in operations if item["operation"]["method"] == "POST")
+    assert post["request_media_types"] == ["application/json"]
+    assert post["response_media_types"] == {"200": ["application/json"]}
+    fixture = json.loads(PASS.read_text())
+    fixture.update(method="POST", path_template="/items", path_parameters={})
+    for body, code in (
+        ({"quantity": None}, 0),
+        ({"quantity": 0}, 1),
+        ({"quantity": SENTINEL}, 1),
+        ({"quantity": 2, "draftCode": SENTINEL}, 1),
+    ):
+        result = cli(
+            contract,
+            write_json(tmp_path / "fixture.json", {**fixture, "body": body}),
+            offline=True,
+        )
+        assert result.returncode == code, result.stderr
+        assert_no_sentinel(result.stdout, result.stderr)
+    wrong_dialect = json.loads(contract.read_text())
+    wrong_dialect["components"]["schemas"]["Item"]["properties"]["quantity"]["type"] = [
+        "integer",
+        "null",
+    ]
+    invalid = run_cli(
+        "inspect",
+        write_json(tmp_path / "unsupported.json", wrong_dialect),
+        offline=True,
+    )
+    assert invalid.returncode == 2
+    assert "OpenAPI 3.0 could not read /components/schemas/Item" in invalid.stderr
 
 
 def test_demo_only_changes_quantity_type():
@@ -324,7 +362,7 @@ components:
     ("filename", "content", "diagnostic"),
     [
         ("malformed.json", "{", "invalid UTF-8 JSON"),
-        ("old.json", '{"openapi":"3.0.3"}', "Only OpenAPI 3.1"),
+        ("unsupported.json", '{"openapi":"3.2.0"}', "Only OpenAPI 3.0.x and 3.1.x"),
         ("close.yaml", "openapi: [", "invalid UTF-8 YAML"),
         (
             "bad.yaml",

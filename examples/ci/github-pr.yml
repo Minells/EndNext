@@ -1,0 +1,60 @@
+name: Review EndNext evidence
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the trusted base revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+      - name: Check out candidate data
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: candidate
+          persist-credentials: false
+      - name: Check out the pinned EndNext engine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Minells/EndNext
+          ref: e91829aee3f8d25eb3ca5fa14a35b1baecb1af08
+          path: engine
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the pinned engine
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/endnext-venv"
+          pip="$RUNNER_TEMP/endnext-venv/bin/pip"
+          cd "$RUNNER_TEMP"
+          "$pip" install --only-binary=:all: --require-hashes -r "$GITHUB_WORKSPACE/engine/.github/requirements/action.txt"
+          "$pip" install --no-index --no-deps --no-build-isolation "$GITHUB_WORKSPACE/engine"
+          printf '%s\n' "$RUNNER_TEMP/endnext-venv/bin" >> "$GITHUB_PATH"
+      - name: Compare with the base
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CURRENT_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          cd "$RUNNER_TEMP"
+          bash "$GITHUB_WORKSPACE/base/.github/endnext/compare-fixtures.sh" \
+            "$GITHUB_WORKSPACE/base" "$GITHUB_WORKSPACE/candidate" "$BASE_SHA" "$CURRENT_SHA" \
+            "$RUNNER_TEMP/endnext-artifacts"
+      - name: Keep verification evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: endnext-pr-evidence
+          path: ${{ runner.temp }}/endnext-artifacts
+          if-no-files-found: ignore

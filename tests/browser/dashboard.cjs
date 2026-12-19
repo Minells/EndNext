@@ -254,7 +254,9 @@ async function runFlows(engine, urls) {
 
 async function main() {
   const urls = fixtures();
-  for (const engine of [chromium, webkit]) await runFlows(engine, urls);
+  const engines = process.env.ENDNEXT_ENGINE === "chromium" ? [chromium] :
+    process.env.ENDNEXT_ENGINE === "webkit" ? [webkit] : [chromium, webkit];
+  for (const engine of engines) await runFlows(engine, urls);
 }
 
 main().catch(error => {
