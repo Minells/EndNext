@@ -89,12 +89,22 @@ jobs:
           node tests/browser/windows-install.cjs "$env:ENDNEXT_INSTALLED"
       - name: Upgrade over a running installation with the default data folder
         shell: pwsh
+        timeout-minutes: 6
         env:
           ENDNEXT_NO_BROWSER: '1'
         run: |
           $data = Join-Path $env:LOCALAPPDATA 'EndNext'
+          # CreateProcess, not ShellExecute: the installed files carry the downloaded mark,
+          # and ShellExecute would wait on an invisible security prompt.
+          function Invoke-EndNext([string]$Arguments = '') {
+            $start = [Diagnostics.ProcessStartInfo]::new($env:ENDNEXT_INSTALLED, $Arguments)
+            $start.UseShellExecute = $false
+            $process = [Diagnostics.Process]::Start($start)
+            if (-not $process.WaitForExit(20000)) { throw "EndNext.exe $Arguments did not return." }
+            $process.ExitCode
+          }
           function Open-EndNext {
-            (Start-Process -FilePath $env:ENDNEXT_INSTALLED -PassThru).WaitForExit()
+            Invoke-EndNext | Out-Null
             for ($attempt = 0; $attempt -lt 160; $attempt++) {
               $port = (Get-Content -LiteralPath (Join-Path $data 'instance.lock') -ErrorAction SilentlyContinue) -as [int]
               if ($port) {
@@ -106,23 +116,27 @@ jobs:
             }
             throw 'EndNext did not start with the default data folder.'
           }
-          Open-EndNext | Out-Null
-          $store = Join-Path $data 'projects.sqlite3'
-          if (-not (Test-Path -LiteralPath $store)) { throw 'The default data folder has no project store.' }
-          $before = (Get-Item -LiteralPath $store).CreationTimeUtc
-          $clock = [Diagnostics.Stopwatch]::StartNew()
-          powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $env:ENDNEXT_EXPANDED 'install-windows.ps1') -InstallDirectory $env:ENDNEXT_INSTALL_DIR
-          if ($LASTEXITCODE -ne 0) { throw 'Reinstalling over a running EndNext failed.' }
-          Write-Host "Reinstall with EndNext running took $([int]$clock.Elapsed.TotalSeconds) s."
-          if (-not (Test-Path -LiteralPath (Join-Path $env:ENDNEXT_INSTALL_DIR '.endnext-install'))) { throw 'The install marker is missing.' }
-          $leftovers = Get-ChildItem -LiteralPath (Split-Path -Parent $env:ENDNEXT_INSTALL_DIR) -Force -Filter '.endnext-*'
-          if ($leftovers) { throw "Staging folders were left behind: $($leftovers.Name -join ', ')" }
-          if ((Get-Item -LiteralPath $store).CreationTimeUtc -ne $before) { throw 'The upgrade replaced the project store.' }
-          Open-EndNext | Out-Null
-          (Start-Process -FilePath $env:ENDNEXT_INSTALLED -ArgumentList '--quit' -PassThru -Wait).ExitCode |
-            ForEach-Object { if ($_ -ne 0) { throw "Quit after upgrade returned $_." } }
+          try {
+            Write-Host "Opened EndNext on port $(Open-EndNext)."
+            $store = Join-Path $data 'projects.sqlite3'
+            if (-not (Test-Path -LiteralPath $store)) { throw 'The default data folder has no project store.' }
+            $before = (Get-Item -LiteralPath $store).CreationTimeUtc
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $env:ENDNEXT_EXPANDED 'install-windows.ps1') -InstallDirectory $env:ENDNEXT_INSTALL_DIR
+            if ($LASTEXITCODE -ne 0) { throw 'Reinstalling over a running EndNext failed.' }
+            Write-Host "Reinstall with EndNext running took $([int]$clock.Elapsed.TotalSeconds) s."
+            if (-not (Test-Path -LiteralPath (Join-Path $env:ENDNEXT_INSTALL_DIR '.endnext-install'))) { throw 'The install marker is missing.' }
+            $leftovers = Get-ChildItem -LiteralPath (Split-Path -Parent $env:ENDNEXT_INSTALL_DIR) -Force -Filter '.endnext-*'
+            if ($leftovers) { throw "Staging folders were left behind: $($leftovers.Name -join ', ')" }
+            if ((Get-Item -LiteralPath $store).CreationTimeUtc -ne $before) { throw 'The upgrade replaced the project store.' }
+            Write-Host "Reopened EndNext on port $(Open-EndNext)."
+          } finally {
+            $code = Invoke-EndNext '--quit'
+            if ($code -ne 0) { throw "Quit returned $code." }
+          }
       - name: Install and open from folders with non-ASCII names
         shell: pwsh
+        timeout-minutes: 5
         env:
           ENDNEXT_NO_BROWSER: '1'
         run: |
@@ -133,20 +147,30 @@ jobs:
           pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $env:ENDNEXT_EXPANDED 'install-windows.ps1') -InstallDirectory $target -NoRegistration
           if ($LASTEXITCODE -ne 0) { throw 'Installing into a non-ASCII folder failed.' }
           $executable = Join-Path $target 'EndNext.exe'
-          (Start-Process -FilePath $executable -PassThru).WaitForExit()
-          $port = $null
-          for ($attempt = 0; $attempt -lt 160 -and -not $port; $attempt++) {
-            $value = (Get-Content -LiteralPath (Join-Path $env:ENDNEXT_DATA_DIR 'instance.lock') -ErrorAction SilentlyContinue) -as [int]
-            if ($value) {
-              try { if ((Invoke-RestMethod "http://127.0.0.1:$value/health" -TimeoutSec 1).application -eq 'EndNext') { $port = $value } } catch {}
-            }
-            if (-not $port) { Start-Sleep -Milliseconds 125 }
+          function Invoke-EndNext([string]$Arguments = '') {
+            $start = [Diagnostics.ProcessStartInfo]::new($executable, $Arguments)
+            $start.UseShellExecute = $false
+            $process = [Diagnostics.Process]::Start($start)
+            if (-not $process.WaitForExit(20000)) { throw "EndNext.exe $Arguments did not return." }
+            $process.ExitCode
           }
-          if (-not $port) { throw 'EndNext did not start from a non-ASCII folder.' }
-          $example = Invoke-WebRequest "http://127.0.0.1:$port/" -UseBasicParsing
-          if ($example.StatusCode -ne 200) { throw 'The home page did not load.' }
-          $quit = Start-Process -FilePath $executable -ArgumentList '--quit' -PassThru -Wait
-          if ($quit.ExitCode -ne 0) { throw "Quit returned $($quit.ExitCode)." }
+          try {
+            Invoke-EndNext | Out-Null
+            $port = $null
+            for ($attempt = 0; $attempt -lt 160 -and -not $port; $attempt++) {
+              $value = (Get-Content -LiteralPath (Join-Path $env:ENDNEXT_DATA_DIR 'instance.lock') -ErrorAction SilentlyContinue) -as [int]
+              if ($value) {
+                try { if ((Invoke-RestMethod "http://127.0.0.1:$value/health" -TimeoutSec 1).application -eq 'EndNext') { $port = $value } } catch {}
+              }
+              if (-not $port) { Start-Sleep -Milliseconds 125 }
+            }
+            if (-not $port) { throw 'EndNext did not start from a non-ASCII folder.' }
+            if ((Invoke-WebRequest "http://127.0.0.1:$port/" -UseBasicParsing).StatusCode -ne 200) { throw 'The home page did not load.' }
+            Write-Host "EndNext opened from '$target' with data in '$env:ENDNEXT_DATA_DIR'."
+          } finally {
+            $code = Invoke-EndNext '--quit'
+            if ($code -ne 0) { throw "Quit returned $code." }
+          }
       - name: Upload Windows zip
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
