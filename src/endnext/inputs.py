@@ -15,6 +15,13 @@ type JsonObject = dict[str, Json]
 MAX_BYTES = 1_048_576
 MAX_DEPTH = 64
 MAX_NODES = 100_000
+# Contracts generated from large backends routinely exceed the observation
+# limits. They stay local, are parsed once, and contain no response values.
+MAX_CONTRACT_BYTES = 16 * MAX_BYTES
+MAX_CONTRACT_NODES = 2_000_000
+# Saved evidence grows with the number of cases, not with response size.
+MAX_REPORT_BYTES = 16 * MAX_BYTES
+MAX_REPORT_NODES = 2_000_000
 METHODS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
 PATH_PARAMETER = re.compile(r"\{([^{}]+)\}")
 CASE_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}")
@@ -49,17 +56,25 @@ class InputError(Exception):
     """An error whose message is safe to show to the CLI user."""
 
 
-def read_file(path: Path, label: str) -> bytes:
+def size_label(limit: int) -> str:
+    return f"{limit // MAX_BYTES} MiB" if limit % MAX_BYTES == 0 else f"{limit} bytes"
+
+
+def read_file(path: Path, label: str, limit: int = MAX_BYTES) -> bytes:
     try:
         if not path.is_file():
             raise InputError(f"The {label} must be a readable local file.")
         with path.open("rb") as source:
-            data = source.read(MAX_BYTES + 1)
+            data = source.read(limit + 1)
     except OSError:
         raise InputError(f"The {label} must be a readable local file.") from None
-    if len(data) > MAX_BYTES:
-        raise InputError(f"The {label} exceeds the 1 MiB input limit.")
+    if len(data) > limit:
+        raise InputError(f"The {label} exceeds the {size_label(limit)} input limit.")
     return data
+
+
+def read_report(path: Path, label: str = "report") -> bytes:
+    return read_file(path, label, MAX_REPORT_BYTES)
 
 
 def _unique_object(pairs: list[tuple[str, Json]]) -> JsonObject:
@@ -82,14 +97,14 @@ def _invalid_constant(raw: str) -> None:
     raise ValueError("Non-finite JSON constant")
 
 
-def walk(value: Json, label: str) -> Iterator[Json]:
+def walk(value: Json, label: str, max_nodes: int = MAX_NODES) -> Iterator[Json]:
     """Visit a bounded JSON tree without recursively walking user input."""
     stack = [(value, 0)]
     count = 0
     while stack:
         node, depth = stack.pop()
         count += 1
-        if depth > MAX_DEPTH or count > MAX_NODES:
+        if depth > MAX_DEPTH or count > max_nodes:
             raise InputError(f"The {label} exceeds the input structure limit.")
         yield node
         if isinstance(node, dict):
@@ -100,8 +115,16 @@ def walk(value: Json, label: str) -> Iterator[Json]:
 
 def decode_json_value(data: bytes, label: str) -> Json:
     try:
+        text = data.decode("utf-8-sig")
+    except ValueError:
+        raise InputError(f"The {label} contains invalid UTF-8 JSON.") from None
+    if not text.strip():
+        raise InputError(
+            f"The {label} is empty. Check that the command that wrote it succeeded."
+        )
+    try:
         value = json.loads(
-            data.decode("utf-8-sig"),
+            text,
             object_pairs_hook=_unique_object,
             parse_float=_finite_float,
             parse_constant=_invalid_constant,

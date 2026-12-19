@@ -16,7 +16,7 @@ import httpx
 
 from .answer import summarize
 from .dashboard import load_dashboard
-from .inputs import InputError, JsonObject, decode_json, read_file
+from .inputs import InputError, JsonObject, decode_json, read_file, read_report
 from .policy import Target
 from .share import summary
 
@@ -44,7 +44,7 @@ def publish(store: Path, current: Path, project: str, recipient: str) -> JsonObj
     _names(project, publication, recipient)
     token = secrets.token_urlsafe(32)
     dashboard = load_dashboard(current, None, None)
-    document = decode_json(read_file(current, "report"), "report")
+    document = decode_json(read_report(current, "report"), "report")
     facts = summary(dashboard, summarize(dashboard), document)
     store.mkdir(mode=0o700, parents=True, exist_ok=True)
     directory = store / project

@@ -10,13 +10,27 @@ from pathlib import Path
 from typing import Literal
 
 from .evidence import Inventory, Operation, SecurityRequirements
-from .inputs import CASE_NAME, METHODS, PATH_PARAMETER, Fixture, InputError, read_file
+from .inputs import (
+    CASE_NAME,
+    MAX_BYTES,
+    METHODS,
+    PATH_PARAMETER,
+    Fixture,
+    InputError,
+    read_file,
+    size_label,
+)
 from .policy import MAX_REQUESTS
 
 MAX_CASES = 256
-MAX_FIXTURE_FILES = 16
+# Each fixture is at most 1 MiB; the total keeps a suite's memory bounded.
+MAX_FIXTURE_TOTAL_BYTES = 32 * MAX_BYTES
 
 AUTHORIZATION_RULE = "security.authenticated_access"
+# Statuses a service may use to refuse an authenticated caller. Services that
+# hide objects from other users answer 404 rather than 403.
+DENY_STATUS_CHOICES = frozenset({403, 404})
+DEFAULT_DENY_STATUSES = frozenset({403})
 type OperationKey = tuple[str, str]
 type Scalar = str | int | float
 type Source = Literal["fixture", "http"]
@@ -36,6 +50,11 @@ class Case:
     auth_profile: str | None = None
     expected_access: Access | None = None
 
+    @property
+    def checks_access(self) -> bool:
+        """An access case; a case with a profile and no access checks the contract."""
+        return self.expected_access is not None
+
 
 @dataclass(frozen=True)
 class PlanConfig:
@@ -44,6 +63,7 @@ class PlanConfig:
     request_budget: int
     target: object = None
     auth_profiles: dict[str, str] = field(default_factory=dict)
+    deny_statuses: frozenset[int] = DEFAULT_DENY_STATUSES
 
     @classmethod
     def load(cls, path: Path) -> "PlanConfig":
@@ -91,7 +111,31 @@ class PlanConfig:
                     f"Case {case.name} references undefined auth profile {case.auth_profile}. "
                     f"Define [auth_profiles.{case.auth_profile}] with bearer_env set to an environment variable name."
                 )
-        return cls(selected, parsed, budget, data.get("target"), profiles)
+        return cls(
+            selected,
+            parsed,
+            budget,
+            data.get("target"),
+            profiles,
+            _parse_deny_statuses(data.get("deny_statuses")),
+        )
+
+
+def _parse_deny_statuses(raw: object) -> frozenset[int]:
+    if raw is None:
+        return DEFAULT_DENY_STATUSES
+    if (
+        not isinstance(raw, list)
+        or not raw
+        or any(type(item) is not int for item in raw)
+        or not set(raw) <= DENY_STATUS_CHOICES
+        or len(set(raw)) != len(raw)
+    ):
+        raise InputError(
+            "Set deny_statuses to a list of distinct statuses from 403 and 404, "
+            "for example [403, 404] for a service that hides other users' objects."
+        )
+    return frozenset(raw)
 
 
 def _parse_profiles(raw: object) -> dict[str, str]:
@@ -142,7 +186,7 @@ def _parse_case(raw: object, directory: Path) -> Case:
         raise InputError(
             f"Set expected_status in case {name} to an integer from 100 to 599."
         )
-    if profile is not None or access is not None:
+    if access is not None:
         if (
             source != "http"
             or not isinstance(profile, str)
@@ -154,6 +198,17 @@ def _parse_case(raw: object, directory: Path) -> Case:
                 "An authorization case requires an HTTP source, auth_profile and "
                 "expected_access (allow or deny) in place of expected_status."
             )
+    elif profile is not None and (
+        source != "http"
+        or not isinstance(profile, str)
+        or not CASE_NAME.fullmatch(profile)
+        or status is None
+    ):
+        raise InputError(
+            f"Case {name} uses auth_profile. Add expected_access (allow or deny) "
+            "to check access, or expected_status to check the authenticated "
+            "response against the contract."
+        )
     if fixture is not None:
         if (
             source != "fixture"
@@ -231,6 +286,7 @@ class PlannedCase:
     candidate_rules: tuple[CandidateRule, ...]
     auth_profile: str | None = None
     expected_access: Access | None = None
+    expected_status: int | None = None
 
 
 @dataclass(frozen=True)
@@ -251,6 +307,7 @@ class Plan:
     cases_planned: int
     cases_skipped: int
     candidate_assertions: int
+    deny_statuses: tuple[int, ...] = (403,)
 
 
 def load_plan_fixture(path: Path) -> Fixture | str:
@@ -295,9 +352,9 @@ def build_plan(
         for case in config.cases
         if case.fixture is not None and case.operation in config.selected
     }
-    if len(fixture_paths) > MAX_FIXTURE_FILES:
+    if _total_size(fixture_paths) > MAX_FIXTURE_TOTAL_BYTES:
         raise InputError(
-            "The plan exceeds the 16-file fixture limit. Split it into smaller suites, keep case names, and compare each suite with its own baseline."
+            f"The plan fixtures exceed {size_label(MAX_FIXTURE_TOTAL_BYTES)} in total. Split it into smaller suites, keep case names, and compare each suite with its own baseline."
         )
 
     operations = []
@@ -322,10 +379,11 @@ def build_plan(
                 fixture_operation,
                 offline_only=offline_only,
                 hold_http=hold_http,
+                required_query=item.required_query_parameters,
             )
             cost = int(case.source == "http" and reason is None)
             rules: tuple[CandidateRule, ...] = (_STATUS, _MEDIA, _SCHEMA)
-            if case.auth_profile is not None:
+            if case.checks_access:
                 rules = (_ACCESS,)
             elif case.expected_status is not None:
                 rules += (_EXPECTED,)
@@ -340,6 +398,7 @@ def build_plan(
                     rules if reason is None else (),
                     case.auth_profile,
                     case.expected_access,
+                    case.expected_status,
                 )
             )
             used += cost
@@ -358,7 +417,19 @@ def build_plan(
         planned,
         len(outcomes) - planned,
         sum(len(case.candidate_rules) for case in outcomes),
+        tuple(sorted(config.deny_statuses)),
     )
+
+
+def _total_size(paths: set[Path]) -> int:
+    total = 0
+    for path in paths:
+        try:
+            if path.is_file():
+                total += path.stat().st_size
+        except OSError:
+            continue
+    return total
 
 
 def _skip_reason(
@@ -371,6 +442,7 @@ def _skip_reason(
     *,
     offline_only: bool,
     hold_http: Callable[[Case], str | None] | None,
+    required_query: list[str] | None = None,
 ) -> str | None:
     if not selected:
         return "operation_not_selected"
@@ -388,22 +460,25 @@ def _skip_reason(
         return "suite_http_skipped"
 
     method, template = case.operation
-    if case.auth_profile is None:
+    if case.checks_access:
+        if method != "GET":
+            return "authorization_requires_get"
+    else:
         if (
             method != "GET"
             or case.expected_status is None
             or not 200 <= case.expected_status <= 299
         ):
             return "http_requires_positive_get"
-        if not anonymous:
+        if case.auth_profile is None and not anonymous:
             return "authentication_required"
-    elif method != "GET":
-        return "authorization_requires_get"
     if (
         set(case.path_parameters) != set(PATH_PARAMETER.findall(template))
         or "" in case.path_parameters.values()
     ):
         return "path_parameters_missing_or_invalid"
+    if set(required_query or ()).difference(case.query_parameters):
+        return "required_query_parameters_missing"
     if allows_http is not None and not allows_http(case):
         return "outside_target_scope"
     if hold_http is not None and (reason := hold_http(case)) is not None:

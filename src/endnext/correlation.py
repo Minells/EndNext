@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .baseline import CheckKey
 from .evidence import Operation, Verdict, primary
-from .inputs import InputError, decode_json, read_file
+from .inputs import InputError, decode_json, read_report
 from .reporting import SavedReport, safe_terminal
 from .resilience_evidence import (
     ClientObservation,
@@ -45,9 +45,9 @@ class Correlation:
 
 
 def correlate(scan_path: Path, resilience_path: Path) -> Correlation:
-    scan_document = decode_json(read_file(scan_path, "scan report"), "scan report")
+    scan_document = decode_json(read_report(scan_path, "scan report"), "scan report")
     resilience_document = decode_json(
-        read_file(resilience_path, "resilience report"), "resilience report"
+        read_report(resilience_path, "resilience report"), "resilience report"
     )
     scan = SavedReport.from_document(scan_document)
     resilience = SavedReport.from_document(resilience_document)

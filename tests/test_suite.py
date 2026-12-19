@@ -165,7 +165,7 @@ def test_suite_retains_bound_and_preserves_response_without_schema(
     result = run_cli("suite", contract, plan, "--format", "json", offline=True)
     assert result.returncode == 2
     assert _by_case(result)["first"]["assertions"][0]["rule"] == "fixture.verify"
-    monkeypatch.setattr("endnext.suite.MAX_BYTES", 3)
+    monkeypatch.setattr("endnext.suite.MAX_REPORT_BYTES", 3)
     assert main(["suite", str(CONTRACT), str(plan), "--format", "json"]) == 2
     captured = capsys.readouterr()
     assert not captured.out

@@ -141,6 +141,37 @@ Use `select` to choose operations by method and exact path template. Give each `
 
 On POSIX, `scan` executes the GET cases selected in a TOML suite against a loopback service you are authorized to test. The target requires explicit authorization, a literal loopback IP address, a port, and a path prefix. Use `expected_status` for contract cases. For access cases, choose a named `auth_profile` and set `expected_access` to `"allow"` or `"deny"`. The profile reads its bearer token from the environment at runtime. Plans and reports identify the profile by name.
 
+To check an authenticated response against the contract, give a contract case an `auth_profile` together with `expected_status`. EndNext sends the profile's bearer token and verifies the status, media type, and body schema, as it does for anonymous cases. Services that hide other users' objects answer HTTP 404 instead of 403. Set `deny_statuses = [403, 404]` at the top of the plan to count both as a denial. `plan` skips a live case that omits a required query parameter and `inspect` lists those parameters. To verify a shared test environment, forward its port to a loopback address first, for example with `kubectl port-forward`.
+
+```toml
+request_budget = 2
+deny_statuses = [403, 404]
+select = ["GET /api/projects/", "GET /api/customers/{uuid}/"]
+
+[target]
+authorized = true
+origin = "http://127.0.0.1:8000"
+path_prefix = "/api/"
+
+[auth_profiles.member]
+bearer_env = "API_MEMBER_TOKEN"
+
+[[cases]]
+name = "member-projects"
+operation = "GET /api/projects/"
+source = "http"
+auth_profile = "member"
+expected_status = 200
+
+[[cases]]
+name = "member-foreign-customer"
+operation = "GET /api/customers/{uuid}/"
+source = "http"
+auth_profile = "member"
+expected_access = "deny"
+path_parameters = { uuid = "00000000-0000-4000-8000-000000000001" }
+```
+
 <details>
 <summary>Run the bundled two-identity demo</summary>
 
@@ -181,7 +212,7 @@ The transport allows one request per second, up to 20 attempts, with a five-seco
 
 With a target configured, `plan` checks the resolved path against the target prefix offline. Before sending, the transport verifies scope and allows only bodyless GET requests with the configured authority. A named bearer profile supplies its token at dispatch time.
 
-The `security.authenticated_access` rule treats a 2xx response as allowed and a 403 as denied. A 401, ambiguous status, or partially read response yields `INCONCLUSIVE`. An unavailable credential or excluded case yields `SKIPPED`. Malformed tokens, timeouts, and transport failures yield `ERROR`. An access case with any of these three verdicts makes `scan` exit with code `2`. [Security policy](SECURITY.md)
+The `security.authenticated_access` rule treats a 2xx response as allowed and a 403 as denied. With `deny_statuses = [403, 404]`, a 404 is also denied. A 401, ambiguous status, or partially read response yields `INCONCLUSIVE`. An unavailable credential or excluded case yields `SKIPPED`. Malformed tokens, timeouts, and transport failures yield `ERROR`. A case with an `auth_profile` and any of these three verdicts makes `scan` exit with code `2`. [Security policy](SECURITY.md)
 
 </details>
 

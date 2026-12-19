@@ -7,7 +7,7 @@ from pathlib import Path
 from .contract import Contract
 from .coverage import OperationCoverage
 from .evidence import SCHEMA_RULE, InventoryOperation, Operation
-from .inputs import MEDIA_TYPE, body_forbidden, decode_json, read_file
+from .inputs import MEDIA_TYPE, body_forbidden, decode_json, read_report
 from .reporting import SavedReport, safe_terminal, summary_cell
 
 type OperationKey = tuple[str, str]
@@ -89,7 +89,7 @@ class RevisionEvidence:
     def load(cls, digest: str, report_path: Path | None) -> "RevisionEvidence":
         if report_path is None:
             return cls("absent", {}, {})
-        raw = decode_json(read_file(report_path, "report"), "report")
+        raw = decode_json(read_report(report_path, "report"), "report")
         report = SavedReport.from_document(raw)
         if raw.get("contract_digest") is None or raw.get("schema_version") == "1":
             return cls("unknown", {}, {})

@@ -242,7 +242,10 @@ def test_auth_requests_respect_redirect_and_scope_limits(tmp_path, credentials):
             'bearer_env = "ENDNEXT_DEMO_ALICE_TOKEN"', f'token = "{ALICE}"'
         ),
         SETTINGS.replace('auth_profile = "bob"', 'auth_profile = "undefined"'),
-        SETTINGS.replace('expected_access = "deny"', "expected_status = 403"),
+        SETTINGS.replace(
+            'expected_access = "deny"',
+            'expected_access = "deny"\nexpected_status = 403',
+        ),
         SETTINGS.replace('expected_access = "deny"', 'expected_access = "maybe"'),
         SETTINGS.replace('auth_profile = "bob"', ""),
         SETTINGS.replace('source = "http"', 'source = "fixture"'),

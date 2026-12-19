@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Check authenticated responses against the contract during `scan`. Give a contract case an `auth_profile` and `expected_status`.
+- Set `deny_statuses = [403, 404]` in a plan when a service answers 404 for objects the caller may not see. Access cases that observe a 404 without this setting explain the option.
+- Load contracts up to 16 MiB and read evidence up to 16 MiB. Suites accept up to 256 fixtures and 32 MiB in total instead of 16 files.
+- Accept the empty `required` arrays that OpenAPI 3.0 generators such as drf-spectacular emit. Invalid 3.0 contracts now name the failing field and rule.
+- Name the violated keyword in schema findings, for example `format uuid` or `maxLength`, without reporting response values.
+- `plan` skips live cases that omit a required query parameter and suggests a fix for common skip reasons. `inspect` lists required query parameters.
+- Report an empty evidence file as empty instead of as invalid JSON.
 - Start offline from a sample regression, a local OpenAPI file, or an evidence report. The Projects view shows recent runs and findings to recheck.
 - Run the saved-response and HTTPX quickstarts against installed Python distributions. See the [support matrix](docs/SUPPORT.md) for report versions and platform evidence.
 - Reimport HAR and Postman captures into the same case and compare the updated observation with its saved baseline.

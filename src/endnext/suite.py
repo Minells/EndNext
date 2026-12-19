@@ -8,7 +8,7 @@ from uuid import uuid4
 from .contract import Contract
 from .coverage import Coverage, OperationCoverage
 from .evidence import Assertion, Operation, counts, report_version
-from .inputs import MAX_BYTES, Fixture, InputError
+from .inputs import MAX_REPORT_BYTES, Fixture, InputError, size_label
 from .planner import Case, PlanConfig, PlannedCase, build_plan, load_plan_fixture
 from .reporting import SavedReport, render
 from .rules import verify
@@ -172,9 +172,9 @@ def run_suite(
         "coverage": asdict(Coverage(tuple(operations))),
     }
     payload = json.dumps(report, separators=(",", ":"))
-    if len(payload) + 1 > MAX_BYTES:
+    if len(payload) + 1 > MAX_REPORT_BYTES:
         raise InputError(
-            "The suite report exceeds 1 MiB. Split the plan into smaller suites, keep the case names, and generate a matching baseline for each suite."
+            f"The suite report exceeds {size_label(MAX_REPORT_BYTES)}. Split the plan into smaller suites, keep the case names, and generate a matching baseline for each suite."
         )
     if output_format == "json":
         print(payload)
