@@ -2,10 +2,22 @@ name: Windows desktop package
 
 on:
   pull_request:
-    paths: ['desktop/**', 'src/**', 'tests/browser/**', '.github/workflows/desktop-windows.yml']
+    paths:
+      - 'desktop/**'
+      - 'src/**'
+      - 'examples/**'
+      - 'pyproject.toml'
+      - 'tests/browser/**'
+      - '.github/workflows/desktop-windows.yml'
   push:
-    branches-ignore: [main]
-    paths: ['desktop/**', 'src/**', 'tests/browser/**', '.github/workflows/desktop-windows.yml']
+    branches: [main]
+    paths:
+      - 'desktop/**'
+      - 'src/**'
+      - 'examples/**'
+      - 'pyproject.toml'
+      - 'tests/browser/**'
+      - '.github/workflows/desktop-windows.yml'
   workflow_dispatch:
 
 permissions:
@@ -14,9 +26,7 @@ permissions:
 jobs:
   installed-desktop:
     runs-on: windows-latest
-    timeout-minutes: 18
-    env:
-      PYTHONUTF8: '1'
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -30,25 +40,124 @@ jobs:
           package-manager-cache: false
       - name: Build packaged application
         shell: pwsh
+        # UTF-8 mode only for the build tools: the packaged app must work without it.
+        env:
+          PYTHONUTF8: '1'
         run: |
           python -m pip install . -r desktop/requirements-build.txt
           ./desktop/build-windows.ps1
-      - name: Install from an extracted archive outside the checkout
-        shell: pwsh
+          $zip = 'dist/desktop-windows/EndNext-Windows-x64.zip'
+          (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant() + '  EndNext-Windows-x64.zip' |
+            Set-Content -Encoding ascii "$zip.sha256"
+      - name: Install like a downloaded archive with Windows PowerShell 5.1
+        shell: powershell
         run: |
+          $zip = 'dist/desktop-windows/EndNext-Windows-x64.zip'
           $expanded = Join-Path $env:RUNNER_TEMP 'EndNext extracted'
           $installed = Join-Path $env:RUNNER_TEMP 'EndNext installed'
-          Expand-Archive -LiteralPath 'dist/desktop-windows/EndNext-Windows-x64.zip' -DestinationPath $expanded
-          & (Join-Path $expanded 'install-windows.ps1') -InstallDirectory $installed
+          $zone = "[ZoneTransfer]`r`nZoneId=3"
+          Expand-Archive -LiteralPath $zip -DestinationPath $expanded
+          # Explorer's "Extract all" marks every extracted file as downloaded; Expand-Archive does not.
+          Get-ChildItem -LiteralPath $expanded -Recurse -File |
+            ForEach-Object { Set-Content -LiteralPath $_.FullName -Stream Zone.Identifier -Value $zone }
+          powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $expanded 'install-windows.ps1') -InstallDirectory $installed
+          if ($LASTEXITCODE -ne 0) { throw 'The documented install command failed.' }
+          "ENDNEXT_EXPANDED=$expanded" >> $env:GITHUB_ENV
+          "ENDNEXT_INSTALL_DIR=$installed" >> $env:GITHUB_ENV
           "ENDNEXT_INSTALLED=$(Join-Path $installed 'EndNext.exe')" >> $env:GITHUB_ENV
+      - name: Check Start menu shortcuts and the endnext protocol
+        shell: pwsh
+        run: |
+          $programs = [Environment]::GetFolderPath('Programs')
+          $shell = New-Object -ComObject WScript.Shell
+          foreach ($name in 'EndNext', 'Quit EndNext') {
+            $shortcut = $shell.CreateShortcut((Join-Path $programs "$name.lnk"))
+            if ($shortcut.TargetPath -ne $env:ENDNEXT_INSTALLED) { throw "$name points to '$($shortcut.TargetPath)'." }
+            $arguments = if ($name -eq 'Quit EndNext') { '--quit' } else { '' }
+            if ($shortcut.Arguments -ne $arguments) { throw "$name passes '$($shortcut.Arguments)'." }
+          }
+          $command = (Get-Item 'HKCU:\Software\Classes\endnext\shell\open\command').GetValue('')
+          if ($command -ne ('"{0}" --open-result "%1"' -f $env:ENDNEXT_INSTALLED)) { throw "The protocol runs '$command'." }
+          if ($null -eq (Get-Item 'HKCU:\Software\Classes\endnext').GetValue('URL Protocol')) { throw 'endnext is not a URL protocol.' }
       - name: Exercise installed offline workflow in Chromium
         shell: pwsh
+        env:
+          ENDNEXT_EXPECT_REGISTRATION: '1'
         run: |
           npm ci --prefix tests/browser --ignore-scripts
           & ./tests/browser/node_modules/.bin/playwright.cmd install chromium
           node tests/browser/windows-install.cjs "$env:ENDNEXT_INSTALLED"
+      - name: Upgrade over a running installation with the default data folder
+        shell: pwsh
+        env:
+          ENDNEXT_NO_BROWSER: '1'
+        run: |
+          $data = Join-Path $env:LOCALAPPDATA 'EndNext'
+          function Open-EndNext {
+            (Start-Process -FilePath $env:ENDNEXT_INSTALLED -PassThru).WaitForExit()
+            for ($attempt = 0; $attempt -lt 160; $attempt++) {
+              $port = (Get-Content -LiteralPath (Join-Path $data 'instance.lock') -ErrorAction SilentlyContinue) -as [int]
+              if ($port) {
+                try {
+                  if ((Invoke-RestMethod "http://127.0.0.1:$port/health" -TimeoutSec 1).application -eq 'EndNext') { return $port }
+                } catch {}
+              }
+              Start-Sleep -Milliseconds 125
+            }
+            throw 'EndNext did not start with the default data folder.'
+          }
+          Open-EndNext | Out-Null
+          $store = Join-Path $data 'projects.sqlite3'
+          if (-not (Test-Path -LiteralPath $store)) { throw 'The default data folder has no project store.' }
+          $before = (Get-Item -LiteralPath $store).CreationTimeUtc
+          $clock = [Diagnostics.Stopwatch]::StartNew()
+          powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $env:ENDNEXT_EXPANDED 'install-windows.ps1') -InstallDirectory $env:ENDNEXT_INSTALL_DIR
+          if ($LASTEXITCODE -ne 0) { throw 'Reinstalling over a running EndNext failed.' }
+          Write-Host "Reinstall with EndNext running took $([int]$clock.Elapsed.TotalSeconds) s."
+          if (-not (Test-Path -LiteralPath (Join-Path $env:ENDNEXT_INSTALL_DIR '.endnext-install'))) { throw 'The install marker is missing.' }
+          $leftovers = Get-ChildItem -LiteralPath (Split-Path -Parent $env:ENDNEXT_INSTALL_DIR) -Force -Filter '.endnext-*'
+          if ($leftovers) { throw "Staging folders were left behind: $($leftovers.Name -join ', ')" }
+          if ((Get-Item -LiteralPath $store).CreationTimeUtc -ne $before) { throw 'The upgrade replaced the project store.' }
+          Open-EndNext | Out-Null
+          (Start-Process -FilePath $env:ENDNEXT_INSTALLED -ArgumentList '--quit' -PassThru -Wait).ExitCode |
+            ForEach-Object { if ($_ -ne 0) { throw "Quit after upgrade returned $_." } }
+      - name: Install and open from folders with non-ASCII names
+        shell: pwsh
+        env:
+          ENDNEXT_NO_BROWSER: '1'
+        run: |
+          # Build the names from code points so the script file encoding cannot change them.
+          $suffix = -join ([char[]](0xE0, 0xE8, 0xEC, 0x20AC))
+          $target = Join-Path $env:RUNNER_TEMP "Prova $suffix"
+          $env:ENDNEXT_DATA_DIR = Join-Path $env:RUNNER_TEMP "Dati $suffix"
+          pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $env:ENDNEXT_EXPANDED 'install-windows.ps1') -InstallDirectory $target -NoRegistration
+          if ($LASTEXITCODE -ne 0) { throw 'Installing into a non-ASCII folder failed.' }
+          $executable = Join-Path $target 'EndNext.exe'
+          (Start-Process -FilePath $executable -PassThru).WaitForExit()
+          $port = $null
+          for ($attempt = 0; $attempt -lt 160 -and -not $port; $attempt++) {
+            $value = (Get-Content -LiteralPath (Join-Path $env:ENDNEXT_DATA_DIR 'instance.lock') -ErrorAction SilentlyContinue) -as [int]
+            if ($value) {
+              try { if ((Invoke-RestMethod "http://127.0.0.1:$value/health" -TimeoutSec 1).application -eq 'EndNext') { $port = $value } } catch {}
+            }
+            if (-not $port) { Start-Sleep -Milliseconds 125 }
+          }
+          if (-not $port) { throw 'EndNext did not start from a non-ASCII folder.' }
+          $example = Invoke-WebRequest "http://127.0.0.1:$port/" -UseBasicParsing
+          if ($example.StatusCode -ne 200) { throw 'The home page did not load.' }
+          $quit = Start-Process -FilePath $executable -ArgumentList '--quit' -PassThru -Wait
+          if ($quit.ExitCode -ne 0) { throw "Quit returned $($quit.ExitCode)." }
       - name: Upload Windows zip
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: EndNext-Windows-x64
-          path: dist/desktop-windows/EndNext-Windows-x64.zip
+          path: |
+            dist/desktop-windows/EndNext-Windows-x64.zip
+            dist/desktop-windows/EndNext-Windows-x64.zip.sha256
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: EndNext-Windows-build-diagnostics
+          path: build/desktop-windows/EndNextService/warn-EndNextService.txt
+          if-no-files-found: ignore

@@ -3,8 +3,17 @@
 ## Il primo minuto
 
 Su macOS, estrai lo ZIP e apri **EndNext.app** dal Finder. Su Windows, estrai
-lo ZIP, esegui `install-windows.ps1` da PowerShell e apri **EndNext** dal menu
-Start. L'app apre il browser predefinito. Scegli **Try an offline example** per
+lo ZIP con **Estrai tutto**, apri PowerShell nella cartella estratta, esegui il
+comando seguente e apri **EndNext** dal menu Start.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install-windows.ps1
+```
+
+Il comando serve perché Windows PowerShell blocca gli script scaricati con la
+policy predefinita. Gli eseguibili non sono ancora firmati: al primo avvio
+SmartScreen può chiedere conferma, e Smart App Control su Windows 11 può
+bloccarli. L'app apre il browser predefinito. Scegli **Try an offline example** per
 vedere subito un esito. Apri **Case evidence** per vedere il controllo e **Copy
 summary** per copiarne la spiegazione. Per conservare una prova leggibile
 anche su un altro computer, dal progetto scegli **Runs → Export evidence →
@@ -60,11 +69,22 @@ python -m pip install . -r desktop/requirements-build.txt
 ./desktop/build-windows.ps1
 ```
 
-Il workflow **Windows desktop package** costruisce lo ZIP, lo estrae e installa
-l'app fuori dal checkout. La prova Chromium copre apertura con archivio vuoto,
-doppio avvio, import offline, riapertura dello stesso progetto dopo l'arresto,
-esportazione e apertura dell'HTML senza rete. Lo ZIP è disponibile come
-artefatto del workflow quando la prova termina con successo.
+Il workflow **Windows desktop package** gira su ogni pull request che tocca il
+pacchetto e su `main`. Costruisce lo ZIP, marca i file estratti come scaricati
+da Internet e installa l'app fuori dal checkout con Windows PowerShell 5.1 e il
+comando documentato sopra. Poi controlla i collegamenti del menu Start e la
+registrazione del protocollo `endnext://`. La prova Chromium copre apertura con
+archivio vuoto, doppio avvio, import offline, riapertura dello stesso progetto
+dopo l'arresto, esportazione e apertura dell'HTML senza rete, e l'apertura di
+un link `endnext://result/...` tramite il comando registrato. Il workflow
+reinstalla anche sopra un'EndNext in esecuzione con la cartella dati
+predefinita e installa in cartelle con nomi non ASCII senza `PYTHONUTF8`. Lo
+ZIP e il suo SHA-256 sono disponibili come artefatto quando la prova termina
+con successo.
+
+Il runner non riproduce SmartScreen, Smart App Control né le scansioni di
+Defender, che dipendono da come il file arriva sul computer e dalla firma.
+Questi casi richiedono una prova manuale su una macchina Windows pulita.
 
 La verifica della distribuzione Windows riguarda il percorso offline. La
 scoperta live HTTP, la misura con proxy e il comportamento durante arresti

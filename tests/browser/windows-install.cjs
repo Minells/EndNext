@@ -13,14 +13,22 @@ const executable = path.resolve(process.argv[2]);
 const examples = path.join(__dirname, "..", "..", "examples");
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+function registeredLauncher() {
+  const output = execFileSync("reg", ["query", "HKCU\\Software\\Classes\\endnext\\shell\\open\\command", "/ve"], {encoding: "utf8"});
+  const command = output.match(/REG_SZ\s+"([^"]+)" --open-result "%1"\s*$/m);
+  assert.ok(command, `the endnext protocol runs the launcher with --open-result: ${output}`);
+  return command[1];
+}
+
 async function main() {
   const data = await fs.mkdtemp(path.join(os.tmpdir(), "endnext-windows-"));
   let directory = data;
   const activeLock = () => path.join(directory, "instance.lock");
-  const launch = (...args) => execFileSync(executable, args, {
+  const run = (file, ...args) => execFileSync(file, args, {
     cwd: directory, env: {...process.env, ENDNEXT_DATA_DIR: directory, ENDNEXT_NO_BROWSER: "1"},
     windowsHide: true, stdio: "ignore", timeout: 15_000,
   });
+  const launch = (...args) => run(executable, ...args);
   async function open() {
     launch();
     for (let attempt = 0; attempt < 160; attempt++) {
@@ -76,6 +84,17 @@ async function main() {
       await reader.getByRole("region", {name: "Verification summary"}).waitFor();
     } finally {
       await offline.close();
+    }
+    if (process.env.ENDNEXT_EXPECT_REGISTRATION === "1") {
+      const [project, , saved] = savedRoute.slice(1).split("/");
+      const link = `endnext://result/${project}/${saved}`;
+      assert.match(link, /^endnext:\/\/result\/[0-9a-f]{32}\/[0-9a-f]{32}$/, "the saved route names a project and a run");
+      const registered = registeredLauncher();
+      assert.equal(path.resolve(registered).toLowerCase(), executable.toLowerCase(), "the protocol opens the installed launcher");
+      run(registered, "--open-result", link);
+      assert.equal(Number(await fs.readFile(activeLock(), "utf8")), Number(new URL(origin).port), "a result link reuses the running service");
+      assert.throws(() => run(registered, "--open-result", "endnext://result/not-a-run"), error => error.status === 2,
+        "the launcher rejects a malformed result link");
     }
     launch("--quit");
     directory = path.join(data, "archive-v1");
