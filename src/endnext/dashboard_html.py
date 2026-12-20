@@ -8,6 +8,7 @@ from importlib.resources import files
 from typing import Literal
 
 from .answer import summarize
+from .causes import field_list, group_causes, worth_grouping
 from .coverage import Coverage
 from .dashboard import ChangeEvidence, Comparison, Dashboard, Evidence
 from .evidence import VERDICTS, Operation
@@ -81,6 +82,25 @@ def _coverage(coverage: Coverage | None) -> str:
         f"<p>{len(coverage.operations)} contract operations · {selected} selected</p>"
         f"{f'<ul>{items}</ul>' if items else '<p>No selected operations.</p>'}"
         "</details>"
+    )
+
+
+def _causes(report: SavedReport) -> str:
+    causes = group_causes(report)
+    if not worth_grouping(causes):
+        return ""
+    findings = sum(cause.occurrences for cause in causes)
+    items = "".join(
+        f"<li>{_state(cause.verdict)} <b>{cause.occurrences}×</b> "
+        f"{_text(cause.reason)}"
+        + (f" <code>{_text(field_list(cause))}</code>" if cause.fields else "")
+        + f'<span class="muted"> · {len(cause.cases)} cases · '
+        f"{len(cause.operations)} operations · {_text(cause.rule)}</span></li>"
+        for cause in causes
+    )
+    return (
+        f'<details class="causes" open><summary><b>{findings}</b> findings share '
+        f"<b>{len(causes)}</b> causes</summary><ol>{items}</ol></details>"
     )
 
 
@@ -342,6 +362,7 @@ def _results(model: Dashboard) -> str:
     <div class="view-heading"><h2 tabindex="-1">Current results</h2><p>{len(report.cases)} cases · {total} assertions</p></div>
     {_run_status(report)}
     {count_summary}
+    {_causes(report)}
     {filters}
   </div>
   {register}

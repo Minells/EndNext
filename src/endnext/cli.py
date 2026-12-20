@@ -15,6 +15,7 @@ from uuid import uuid4
 from .api_v1 import CheckResult, FixtureChecker
 from .baseline import compare, render_diff, render_summary
 from .branding import help_heading
+from .capture_store import FixtureStore
 from .collaboration import publish as publish_shared
 from .collaboration import read_publication, revoke, serve
 from .contract import Contract
@@ -95,6 +96,12 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         metavar=("PROFILE", "ENV", "ORIGIN"),
         help="Authorize this credential environment variable for a profile and exact origin",
+    )
+    scan_command.add_argument(
+        "--save-fixtures",
+        type=Path,
+        metavar="DIR",
+        help="Save each live response as a fixture plus a suite.toml for endnext suite",
     )
     scan_command.add_argument(
         "--proxy-trace", type=Path, help="A proxy trace containing its ready event"
@@ -525,6 +532,28 @@ def main(argv: list[str] | None = None) -> int:
             args.config,
             *(case.fixture for case in config.cases if case.fixture is not None),
         )
+        store = None
+        if args.save_fixtures is not None:
+            store = FixtureStore(
+                args.save_fixtures,
+                tuple(
+                    secret
+                    for _profile, variable, _origin in args.allow_bearer
+                    if (secret := os.environ.get(variable))
+                ),
+            )
+            store.prepare(
+                config.cases,
+                (
+                    args.contract,
+                    args.config,
+                    *(
+                        case.fixture
+                        for case in config.cases
+                        if case.fixture is not None
+                    ),
+                ),
+            )
         run = scan(
             contract,
             config,
@@ -532,7 +561,22 @@ def main(argv: list[str] | None = None) -> int:
             proxy_run_id=proxy_reference.run_id
             if proxy_reference is not None
             else None,
+            on_capture=store.save if store is not None else None,
         )
+        if store is not None:
+            suite_path = store.write_suite()
+            print(
+                f"Saved {len(store.saved)} fixtures"
+                + (f" and {suite_path.name}" if suite_path is not None else "")
+                + f" to {_terminal(str(args.save_fixtures))}."
+                + (
+                    f" {store.access_cases} access cases are checked only live"
+                    " and were not saved."
+                    if store.access_cases
+                    else ""
+                ),
+                file=sys.stderr,
+            )
         if run.measurement is not None:
             run.measurement.observation.save(args.proxy_observation)
         _show_scan(
@@ -721,6 +765,9 @@ _PLAN_REMEDIES = {
     ),
     "path_parameters_missing_or_invalid": (
         "set path_parameters for every placeholder in the path template"
+    ),
+    "parameter_source_skipped": (
+        "the case its parameters read from is skipped; plan that case first"
     ),
 }
 

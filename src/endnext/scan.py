@@ -29,6 +29,20 @@ _BEARER = re.compile(r"[A-Za-z0-9._~+/-]+=*")
 _UNSENT = {"outside_target_scope", "request_budget_exhausted", "run_deadline_exhausted"}
 _INTERRUPTED = {"request_timeout", "transport_error"}
 type RecordCapture = Callable[[str, Acquisition, int], None]
+type OnResponse = Callable[[Case, Operation, Acquisition, str | None], None]
+
+
+@dataclass(frozen=True)
+class CapturedResponse:
+    """A completed live response, kept in memory for chaining or saving."""
+
+    case: Case
+    operation: Operation
+    status: int
+    media_type: str | None
+    body: Json
+    body_state: BodyState
+    acquired_at: str | None
 
 
 @dataclass(frozen=True)
@@ -83,6 +97,7 @@ def scan(
     bearer_grants: frozenset[tuple[str, str, str]] = frozenset(),
     on_case: Callable[[ScanRun], None] | None = None,
     hold_http: Callable[[Case], str | None] | None = None,
+    on_capture: Callable[[CapturedResponse], None] | None = None,
 ) -> ScanRun:
     target = Target.load(config.target)
     plan = build_plan(
@@ -127,39 +142,69 @@ def scan(
         )
 
     configured = {case.name: case for case in config.cases}
-    outcomes = []
+    located = {
+        case.name: (entry.operation, case)
+        for entry in plan.operations
+        for case in entry.cases
+    }
+    sources = {name for case in config.cases for name in case.dependencies}
+    bodies: dict[str, Json] = {}
+
+    def on_response(
+        case: Case, operation: Operation, capture: Acquisition, acquired_at: str | None
+    ) -> None:
+        if capture.status is None:
+            return
+        body, body_state = _decode(capture)
+        if case.name in sources and body_state == "complete":
+            if 200 <= capture.status <= 299:
+                bodies[case.name] = body
+        if on_capture is not None:
+            on_capture(
+                CapturedResponse(
+                    case,
+                    operation,
+                    capture.status,
+                    capture.media_type,
+                    body,
+                    body_state,
+                    acquired_at,
+                )
+            )
+
+    results: dict[str, ScanCase] = {}
     transport = LoopbackTransport(target, plan.request_budget)
     try:
-        for entry in plan.operations:
-            for case in entry.cases:
-                outcomes.append(
-                    _scan_case(
-                        contract,
-                        transport,
-                        entry.operation,
-                        case,
-                        configured[case.name],
-                        config.auth_profiles,
-                        record if proxy_run_id is not None else None,
-                        config.deny_statuses,
+        for name in plan.execution_order or tuple(located):
+            scanned, planned = located[name]
+            results[name] = _scan_case(
+                contract,
+                transport,
+                scanned,
+                planned,
+                configured[name],
+                config.auth_profiles,
+                record if proxy_run_id is not None else None,
+                config.deny_statuses,
+                bodies=bodies,
+                on_response=on_response,
+            )
+            if on_case is not None:
+                on_case(
+                    ScanRun(
+                        plan.request_budget,
+                        transport.attempted,
+                        transport.sent,
+                        tuple(results.values()),
                     )
                 )
-                if on_case is not None:
-                    on_case(
-                        ScanRun(
-                            plan.request_budget,
-                            transport.attempted,
-                            transport.sent,
-                            tuple(outcomes),
-                        )
-                    )
     finally:
         transport.close()
     return ScanRun(
         plan.request_budget,
         transport.attempted,
         transport.sent,
-        tuple(outcomes),
+        tuple(results[name] for name in located),
         measurement,
     )
 
@@ -173,6 +218,9 @@ def _scan_case(
     profiles: dict[str, str],
     record: RecordCapture | None,
     deny_statuses: frozenset[int] = frozenset({403}),
+    *,
+    bodies: dict[str, Json] | None = None,
+    on_response: OnResponse | None = None,
 ) -> ScanCase:
     source: Literal["live_http", "imported_fixture"] = (
         "live_http" if case.source == "http" else "imported_fixture"
@@ -181,6 +229,18 @@ def _scan_case(
         return _skipped(case, operation, source, planned.reason)
     if case.source == "fixture":
         return _skipped(case, operation, source, "offline_fixture")
+    if case.dependencies:
+        available = bodies or {}
+        try:
+            case = case.resolved(
+                lambda value: (
+                    value.resolve(available[value.case])
+                    if value.case in available
+                    else None
+                )
+            )
+        except LookupError:
+            return _skipped(case, operation, source, "parameter_value_unavailable")
     request = transport.target.request(case)
     if request is None:
         return _skipped(case, operation, source, "outside_target_scope")
@@ -220,6 +280,8 @@ def _scan_case(
     if record is not None and transport.sent:
         elapsed_ms = (time.monotonic_ns() - started + 999_999) // 1_000_000
         record(case.name, capture, elapsed_ms)
+    if on_response is not None:
+        on_response(case, operation, capture, acquired_at)
     outcome = (
         _check_authorization(case, operation, capture, deny_statuses)
         if case.checks_access
@@ -322,6 +384,22 @@ def _check_authorization(
     )
 
 
+def _decode(capture: Acquisition) -> tuple[Json, BodyState]:
+    if capture.problem is not None:
+        return None, "truncated"
+    if not capture.body:
+        return None, "absent"
+    if not is_json_media_type(capture.media_type):
+        return None, "complete"
+    try:
+        body = decode_json_value(capture.body, "response")
+        for _ in walk(body, "response"):
+            pass
+    except InputError:
+        return None, "invalid"
+    return body, "complete"
+
+
 def _check_capture(
     contract: Contract,
     operation: Operation,
@@ -347,19 +425,7 @@ def _check_capture(
 
     # An authenticated body may echo a credential. It is only decoded and
     # validated here; findings keep declared field names and JSON types only.
-    body: Json = None
-    body_state: BodyState = "absent"
-    if capture.problem is not None:
-        body_state = "truncated"
-    elif capture.body:
-        body_state = "complete"
-        if is_json_media_type(capture.media_type):
-            try:
-                body = decode_json_value(capture.body, "response")
-                for _ in walk(body, "response"):
-                    pass
-            except InputError:
-                body_state = "invalid"
+    body, body_state = _decode(capture)
     fixture = Fixture(
         case.name,
         operation.method.lower(),

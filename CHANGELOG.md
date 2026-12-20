@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Read a path or query parameter from an earlier case's JSON response with `{ from_case = "...", pointer = "/0/uuid" }`. `scan` runs the source case first and skips dependent cases when no value is available.
+- Save live responses with `scan --save-fixtures DIR`. The directory gets one fixture per contract case and a `suite.toml` for `endnext suite`. Access cases stay live-only. Bearer tokens allowed with `--allow-bearer` are redacted from saved bodies.
+- Group findings that share one cause in `report` and `dashboard`, with affected fields, case and operation counts, and example locations.
 - Check authenticated responses against the contract during `scan`. Give a contract case an `auth_profile` and `expected_status`.
 - Set `deny_statuses = [403, 404]` in a plan when a service answers 404 for objects the caller may not see. Access cases that observe a 404 without this setting explain the option.
 - Load contracts up to 16 MiB and read evidence up to 16 MiB. Suites accept up to 256 fixtures and 32 MiB in total instead of 16 files.

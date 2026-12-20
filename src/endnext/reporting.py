@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
+from .causes import describe, field_list, group_causes, worth_grouping
 from .coverage import Coverage
 from .evidence import SCHEMA_RULE, VERDICTS, Assertion, Operation, Verdict, counts
 from .inputs import (
@@ -210,6 +211,7 @@ def render(saved: SavedReport, *, markdown: bool) -> str:
         lines.append("Schema findings were truncated. Additional problems may remain.")
     if saved.coverage is not None:
         lines.extend(("", saved.coverage.summary()))
+    lines.extend(_causes(saved, markdown=markdown))
     lines.append("")
     if markdown:
         lines.extend(
@@ -246,6 +248,40 @@ def render(saved: SavedReport, *, markdown: bool) -> str:
             else:
                 lines.append(" · ".join(map(safe_terminal, values)))
     return "\n".join(lines).rstrip()
+
+
+def _causes(saved: SavedReport, *, markdown: bool) -> list[str]:
+    causes = group_causes(saved)
+    if not worth_grouping(causes):
+        return []
+    findings = sum(cause.occurrences for cause in causes)
+    heading = f"{findings} findings share {len(causes)} causes."
+    if not markdown:
+        return [
+            "",
+            heading,
+            *(f"  {safe_terminal(describe(cause))}" for cause in causes),
+        ]
+    lines = [
+        "",
+        heading,
+        "",
+        "| Findings | Verdict | Rule | Reason | Fields | Cases | Operations | Examples |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for cause in causes:
+        values = (
+            str(cause.occurrences),
+            cause.verdict,
+            cause.rule,
+            cause.reason,
+            field_list(cause),
+            str(len(cause.cases)),
+            str(len(cause.operations)),
+            ", ".join(cause.examples),
+        )
+        lines.append("| " + " | ".join(map(_cell, values)) + " |")
+    return lines
 
 
 def format_counts(totals: dict[str, int]) -> str:
