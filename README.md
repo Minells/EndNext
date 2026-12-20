@@ -203,7 +203,7 @@ commit SHA instead of the tag.
 
 ```yaml
 - name: Compare EndNext evidence
-  uses: Minells/EndNext@v1.0.0
+  uses: Minells/EndNext@v1.0.1
   with:
     baseline: reports/baseline.json
     current: reports/current.json
