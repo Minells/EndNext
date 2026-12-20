@@ -1,10 +1,14 @@
 # Changelog
 
-## Unreleased
+## 1.0.1
+
+A documentation and packaging release. The CLI, reports and Python API are unchanged.
 
 ### Changed
 
 - The GitHub Action is named **EndNext API regression gate** and declares Marketplace branding, so it can be listed on the GitHub Marketplace. Its inputs, outputs and behaviour are unchanged.
+- The README is rewritten around `pip install endnext`, with a dashboard screenshot, a diagram of how EndNext works and absolute links, so the PyPI project page renders it in full.
+- Reference detail moved from the README into new guides: [live checks](docs/LIVE_CHECKS.md), [suites, comparisons and CI](docs/SUITES_AND_CI.md), and [reports and the dashboard](docs/REPORTS.md).
 
 ## 1.0.0
 
