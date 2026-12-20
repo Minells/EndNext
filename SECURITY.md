@@ -2,17 +2,19 @@
 
 ## Supported versions
 
-EndNext is in pre-release development. The `main` branch is the only line
-maintained for security fixes at this stage. Older snapshots and release
-candidate branches do not receive backports.
+Security fixes go to the latest 1.x release and to `main`. Release
+candidates and older snapshots do not receive backports.
 
 ## Use live checks within scope
 
 Run `endnext scan` only against a loopback service you are authorized to test.
-Specify the origin, port, and path prefix, and select the GET cases approved for
-that service. Supply bearer credentials via environment variables referenced by
-the test profiles. Authorize each eligible profile separately with
-`--allow-bearer PROFILE ENV ORIGIN` using a trusted operator configuration.
+Specify the origin, port, and path prefix, and select the cases approved for
+that service. Write cases change data: enable them with `allow_writes = true`
+in the target and `--allow-writes` only against a disposable test instance.
+Supply credentials via environment variables referenced by the test profiles.
+Authorize each eligible profile separately with
+`--allow-credential PROFILE ENV ORIGIN` using a trusted operator configuration.
+An OAuth profile's grant names the origin of its token endpoint.
 Use the canonical origin (without a trailing slash or default port). Existing
 plans keep their profile definitions and require the new grant when scanning. Keep real credentials and traffic out of examples and shared
 reports.

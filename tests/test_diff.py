@@ -291,8 +291,18 @@ def test_schema_collection_bounds_redacted_dynamic_paths_and_names_missing_field
     assertions = json.loads(result.stdout)["assertions"]
     failed = [value for value in assertions if value["verdict"] == "FAIL"]
     assert {q["field"] for q in failed} == {"/[redacted]", "/quantity", "/revision"}
-    assert sum(q.get("truncated", False) for q in failed) == 1
+    # Every error was examined, and the 140 repeats collapse into one finding.
+    assert sum(q.get("truncated", False) for q in failed) == 0
     assert "private-key" not in result.stdout and SENTINEL not in result.stdout
+    body = {f"private-key-{i}": SENTINEL for i in range(4200)}
+    huge = write_json(tmp_path / "huge.json", {**fixture, "body": body})
+    result = cli(contract_path, huge, offline=True)
+    failed = [
+        value
+        for value in json.loads(result.stdout)["assertions"]
+        if value["verdict"] == "FAIL"
+    ]
+    assert sum(q.get("truncated", False) for q in failed) == 1
 
 
 def test_fingerprint_ignores_operation_id_fixture_name_and_record_order(tmp_path):

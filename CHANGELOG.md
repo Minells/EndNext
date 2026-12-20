@@ -1,10 +1,26 @@
 # Changelog
 
-## Unreleased
+## 1.0.0
 
+First stable release. See [Compatibility](README.md#compatibility) for what 1.x keeps stable.
+
+### Added
+
+- Run POST, PUT, PATCH and DELETE cases in `scan` when the plan target sets `allow_writes = true` and the command receives `--allow-writes`. Send a JSON `request_body` that can read values from earlier responses, and chain create, read, update and delete cases.
+- Authenticate with an API key header (`header`, `header_env`), a cookie (`cookie`, `cookie_env`) or the OAuth 2.0 client credentials grant (`[auth_profiles.NAME.oauth2]`), besides `bearer_env`. `--allow-credential` grants each secret to one origin and replaces `--allow-bearer`, which remains as an alias.
+- Examine up to 4,096 validator errors per response and record every violated constraint before repeating one, so a problem repeated across a long list no longer hides a different problem.
 - Read a path or query parameter from an earlier case's JSON response with `{ from_case = "...", pointer = "/0/uuid" }`. `scan` runs the source case first and skips dependent cases when no value is available.
-- Save live responses with `scan --save-fixtures DIR`. The directory gets one fixture per contract case and a `suite.toml` for `endnext suite`. Access cases stay live-only. Bearer tokens allowed with `--allow-bearer` are redacted from saved bodies.
+- Save live responses with `scan --save-fixtures DIR`. The directory gets one fixture per contract case and a `suite.toml` for `endnext suite`. Access cases stay live-only. Every credential value sent is redacted from saved bodies.
 - Group findings that share one cause in `report` and `dashboard`, with affected fields, case and operation counts, and example locations.
+
+### Changed
+
+- Cases run, and use the request budget, in plan file order instead of contract order, each after the cases it reads values from.
+- The skip reason `http_requires_positive_get` is now `http_requires_positive_status`, and `authorization_requires_get` is replaced by `http_method_unsupported` for methods EndNext does not send.
+- A missing credential grant now names the exact `--allow-credential` arguments to add.
+
+### Also since 0.1.0rc2
+
 - Check authenticated responses against the contract during `scan`. Give a contract case an `auth_profile` and `expected_status`.
 - Set `deny_statuses = [403, 404]` in a plan when a service answers 404 for objects the caller may not see. Access cases that observe a 404 without this setting explain the option.
 - Load contracts up to 16 MiB and read evidence up to 16 MiB. Suites accept up to 256 fixtures and 32 MiB in total instead of 16 files.
