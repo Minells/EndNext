@@ -562,6 +562,7 @@ Run `endnext diff baseline.json current.json --exceptions exceptions.toml`, or p
 | [Migration guide](docs/MIGRATING.md) | Upgrade saved evidence and verify supported workflows on each platform |
 | [Changelog](CHANGELOG.md) | User-facing changes and pull requests |
 | [Release candidate verification](docs/RELEASE_CANDIDATE.md) | Packaging checks and results from independent projects |
+| [Releasing](docs/RELEASING.md) | Publish a version to PyPI and GitHub Releases with Trusted Publishing |
 | [Brand guidelines](docs/BRANDING.md) | Official logos, design tokens, and documentation conventions |
 | [Security policy](SECURITY.md) | Test scope and private vulnerability reporting |
 
