@@ -198,11 +198,12 @@ NEW FAILURE GET /items/{id} · item-detail [imported_fixture] · response.body.s
 
 The repository is also a composite GitHub Action. It publishes the comparison in
 the job summary, uploads `diff.json` and fails the step on blocking regressions
-or incomplete verification.
+or incomplete verification. For a stricter supply chain, pin the release's full
+commit SHA instead of the tag.
 
 ```yaml
 - name: Compare EndNext evidence
-  uses: Minells/EndNext@ENDNEXT_COMMIT_SHA # pin a full commit SHA
+  uses: Minells/EndNext@v1.0.0
   with:
     baseline: reports/baseline.json
     current: reports/current.json
