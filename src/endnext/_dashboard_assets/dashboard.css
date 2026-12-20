@@ -109,6 +109,8 @@ button:disabled { cursor: default; }
 .run-status p { margin-block: 0; }
 .coverage ul { padding-inline-start: var(--en-space-6); }
 .coverage p, .coverage li { margin-block-start: var(--en-space-2); }
+.causes ol { padding-inline-start: var(--en-space-6); }
+.causes li { margin-block-start: var(--en-space-2); }
 .flags { display: flex; flex-wrap: wrap; gap: var(--en-space-1) var(--en-space-4); }
 .flags b { margin-inline-start: var(--en-space-1); }
 

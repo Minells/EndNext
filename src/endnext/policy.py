@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 from urllib.parse import urlsplit
 
 import httpx
@@ -113,7 +113,17 @@ class Target:
 
     def request(self, case: Case) -> httpx.Request | None:
         method, template = case.operation
+        parameters = {**case.path_parameters, **case.query_parameters}
+        if any(
+            not isinstance(value, (str, int, float)) for value in parameters.values()
+        ):
+            # Response values must be resolved before a request exists.
+            return None
         values = {name: str(value) for name, value in case.path_parameters.items()}
+        query = {
+            name: cast(str | int | float, value)
+            for name, value in case.query_parameters.items()
+        }
         if method != "GET" or any("/" in value for value in values.values()):
             return None
         path = PATH_PARAMETER.sub(lambda match: values[match[1]], template)
@@ -122,7 +132,7 @@ class Target:
         request = httpx.Request(
             "GET",
             self.origin.copy_with(path=path),
-            params=case.query_parameters,
+            params=query,
             headers={"Accept": "application/json", "Accept-Encoding": "identity"},
         )
         return request if self.permits_request(request) else None

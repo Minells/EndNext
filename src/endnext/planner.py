@@ -4,7 +4,7 @@ import math
 import re
 import tomllib
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
 from typing import Literal
@@ -38,6 +38,37 @@ type Access = Literal["allow", "deny"]
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 
 
+_POINTER = re.compile(r"(?:/(?:[^~/]|~[01])*){0,32}")
+_PLACEHOLDER = "endnext-response-value"
+
+
+@dataclass(frozen=True)
+class ResponseValue:
+    """A parameter read at scan time from an earlier case's JSON response."""
+
+    case: str
+    pointer: str
+
+    def resolve(self, body: object) -> Scalar | None:
+        node = body
+        for raw in self.pointer.split("/")[1:]:
+            token = raw.replace("~1", "/").replace("~0", "~")
+            if isinstance(node, dict) and token in node:
+                node = node[token]
+            elif isinstance(node, list) and token.isdigit() and int(token) < len(node):
+                node = node[int(token)]
+            else:
+                return None
+        if isinstance(node, bool) or not isinstance(node, (str, int, float)):
+            return None
+        if node == "" or (isinstance(node, float) and not math.isfinite(node)):
+            return None
+        return node
+
+
+type Parameter = Scalar | ResponseValue
+
+
 @dataclass(frozen=True)
 class Case:
     name: str
@@ -45,8 +76,8 @@ class Case:
     source: Source
     expected_status: int | None
     fixture: Path | None
-    path_parameters: dict[str, Scalar]
-    query_parameters: dict[str, Scalar]
+    path_parameters: dict[str, Parameter]
+    query_parameters: dict[str, Parameter]
     auth_profile: str | None = None
     expected_access: Access | None = None
 
@@ -54,6 +85,40 @@ class Case:
     def checks_access(self) -> bool:
         """An access case; a case with a profile and no access checks the contract."""
         return self.expected_access is not None
+
+    @property
+    def dependencies(self) -> frozenset[str]:
+        return frozenset(
+            value.case
+            for value in (
+                *self.path_parameters.values(),
+                *self.query_parameters.values(),
+            )
+            if isinstance(value, ResponseValue)
+        )
+
+    def with_placeholders(self) -> "Case":
+        """The case with each response value replaced, for offline scope checks."""
+        return self.resolved(lambda _value: _PLACEHOLDER)
+
+    def resolved(self, value_of: Callable[[ResponseValue], Scalar | None]) -> "Case":
+        def concrete(parameters: dict[str, Parameter]) -> dict[str, Parameter]:
+            result: dict[str, Parameter] = {}
+            for name, value in parameters.items():
+                if isinstance(value, ResponseValue):
+                    resolved = value_of(value)
+                    if resolved is None:
+                        raise LookupError(value.case)
+                    result[name] = resolved
+                else:
+                    result[name] = value
+            return result
+
+        return replace(
+            self,
+            path_parameters=concrete(self.path_parameters),
+            query_parameters=concrete(self.query_parameters),
+        )
 
 
 @dataclass(frozen=True)
@@ -104,6 +169,7 @@ class PlanConfig:
         )
         if len({case.name for case in parsed}) != len(parsed):
             raise InputError("The plan uses a case name more than once.")
+        _check_dependencies(parsed)
         profiles = _parse_profiles(data.get("auth_profiles", {}))
         for case in parsed:
             if case.auth_profile is not None and case.auth_profile not in profiles:
@@ -119,6 +185,49 @@ class PlanConfig:
             profiles,
             _parse_deny_statuses(data.get("deny_statuses")),
         )
+
+
+def _check_dependencies(cases: tuple[Case, ...]) -> None:
+    by_name = {case.name: case for case in cases}
+    for case in cases:
+        for name in sorted(case.dependencies):
+            source = by_name.get(name)
+            if source is None or source.source != "http" or name == case.name:
+                raise InputError(
+                    f"Case {case.name} reads a parameter from {name}. "
+                    "Set from_case to the name of another HTTP case in this plan."
+                )
+    _execution_order(cases)
+
+
+def _execution_order(cases: tuple[Case, ...] | list[Case]) -> list[Case]:
+    """Order cases so each runs after the cases its parameters read from."""
+    by_name = {case.name: case for case in cases}
+    ordered: list[Case] = []
+    state: dict[str, str] = {}
+    for start in cases:
+        stack = [(start, iter(sorted(start.dependencies)))]
+        if state.get(start.name) == "done":
+            continue
+        state[start.name] = "active"
+        while stack:
+            case, pending = stack[-1]
+            name = next(pending, None)
+            if name is None:
+                stack.pop()
+                state[case.name] = "done"
+                ordered.append(case)
+            elif name in by_name:
+                if state.get(name) == "active":
+                    raise InputError(
+                        f"Case {case.name} and case {name} read parameters from each "
+                        "other. Remove the cycle so one case runs first."
+                    )
+                if state.get(name) is None:
+                    state[name] = "active"
+                    dependency = by_name[name]
+                    stack.append((dependency, iter(sorted(dependency.dependencies))))
+    return ordered
 
 
 def _parse_deny_statuses(raw: object) -> frozenset[int]:
@@ -236,17 +345,38 @@ def _parse_case(raw: object, directory: Path) -> Case:
     )
 
 
-def _parameters(raw: object) -> dict[str, Scalar]:
+def _parameters(raw: object) -> dict[str, Parameter]:
     if not isinstance(raw, dict):
         raise InputError("Plan parameters must be a table of scalars.")
-    result: dict[str, Scalar] = {}
+    result: dict[str, Parameter] = {}
     for name, value in raw.items():
+        if isinstance(value, dict):
+            result[name] = _response_value(name, value)
+            continue
         if not isinstance(value, (str, int, float)) or isinstance(value, bool):
             raise InputError("Plan parameters must be strings or finite numbers.")
         if isinstance(value, float) and not math.isfinite(value):
             raise InputError("Plan parameters must be strings or finite numbers.")
         result[name] = value
     return result
+
+
+def _response_value(name: str, raw: dict[str, object]) -> ResponseValue:
+    case = raw.get("from_case")
+    pointer = raw.get("pointer")
+    if (
+        set(raw) != {"from_case", "pointer"}
+        or not isinstance(case, str)
+        or not CASE_NAME.fullmatch(case)
+        or not isinstance(pointer, str)
+        or len(pointer) > 256
+        or not _POINTER.fullmatch(pointer)
+    ):
+        raise InputError(
+            f"Set parameter {name} to a scalar or to a table with from_case naming "
+            'another case and pointer set to a JSON pointer such as "/0/uuid".'
+        )
+    return ResponseValue(case, pointer)
 
 
 @dataclass(frozen=True)
@@ -308,6 +438,7 @@ class Plan:
     cases_skipped: int
     candidate_assertions: int
     deny_statuses: tuple[int, ...] = (403,)
+    execution_order: tuple[str, ...] = ()
 
 
 def load_plan_fixture(path: Path) -> Fixture | str:
@@ -357,8 +488,12 @@ def build_plan(
             f"The plan fixtures exceed {size_label(MAX_FIXTURE_TOTAL_BYTES)} in total. Split it into smaller suites, keep case names, and compare each suite with its own baseline."
         )
 
-    operations = []
-    used = 0
+    # Decide each case in execution order so a case that reads a parameter from
+    # another sees that case's outcome, then report them by operation.
+    entries: dict[
+        OperationKey,
+        tuple[SecurityRequirements, Literal["operation", "document", "none"], bool],
+    ] = {}
     for key, item in known.items():
         inherited = inventory.declared_security
         security = item.declared_security
@@ -366,47 +501,58 @@ def build_plan(
         if security is None:
             security = inherited if inherited is not None else []
             source = "document" if inherited is not None else "none"
-        anonymous = not security or {} in security
-        selected = key in config.selected
-        cases = []
-        for case in by_operation.get(key, []):
-            reason = _skip_reason(
-                case,
-                selected,
-                anonymous,
-                used < config.request_budget,
-                allows_http,
-                fixture_operation,
-                offline_only=offline_only,
-                hold_http=hold_http,
-                required_query=item.required_query_parameters,
-            )
-            cost = int(case.source == "http" and reason is None)
-            rules: tuple[CandidateRule, ...] = (_STATUS, _MEDIA, _SCHEMA)
-            if case.checks_access:
-                rules = (_ACCESS,)
-            elif case.expected_status is not None:
-                rules += (_EXPECTED,)
-            cases.append(
-                PlannedCase(
-                    case.name,
-                    case.source,
-                    "PLANNED" if reason is None else "SKIPPED",
-                    reason,
-                    case.source == "http",
-                    cost,
-                    rules if reason is None else (),
-                    case.auth_profile,
-                    case.expected_access,
-                    case.expected_status,
-                )
-            )
-            used += cost
-        operations.append(
-            PlannedOperation(
-                item.operation, selected, security, source, anonymous, tuple(cases)
-            )
+        entries[key] = (security, source, not security or {} in security)
+    listed = [case for key in known for case in by_operation.get(key, [])]
+    decided: dict[str, PlannedCase] = {}
+    used = 0
+    for case in _execution_order(listed):
+        item = known[case.operation]
+        selected = case.operation in config.selected
+        reason = _skip_reason(
+            case,
+            selected,
+            entries[case.operation][2],
+            used < config.request_budget,
+            allows_http,
+            fixture_operation,
+            offline_only=offline_only,
+            hold_http=hold_http,
+            required_query=item.required_query_parameters,
         )
+        if reason is None and any(
+            decided[name].state != "PLANNED" for name in case.dependencies
+        ):
+            reason = "parameter_source_skipped"
+        cost = int(case.source == "http" and reason is None)
+        rules: tuple[CandidateRule, ...] = (_STATUS, _MEDIA, _SCHEMA)
+        if case.checks_access:
+            rules = (_ACCESS,)
+        elif case.expected_status is not None:
+            rules += (_EXPECTED,)
+        decided[case.name] = PlannedCase(
+            case.name,
+            case.source,
+            "PLANNED" if reason is None else "SKIPPED",
+            reason,
+            case.source == "http",
+            cost,
+            rules if reason is None else (),
+            case.auth_profile,
+            case.expected_access,
+            case.expected_status,
+        )
+        used += cost
+    operations = [
+        PlannedOperation(
+            item.operation,
+            key in config.selected,
+            entries[key][0],
+            entries[key][1],
+            entries[key][2],
+            tuple(decided[case.name] for case in by_operation.get(key, [])),
+        )
+        for key, item in known.items()
+    ]
 
     outcomes = [case for operation in operations for case in operation.cases]
     planned = sum(case.state == "PLANNED" for case in outcomes)
@@ -418,6 +564,7 @@ def build_plan(
         len(outcomes) - planned,
         sum(len(case.candidate_rules) for case in outcomes),
         tuple(sorted(config.deny_statuses)),
+        tuple(case.name for case in _execution_order(listed)),
     )
 
 
@@ -477,6 +624,7 @@ def _skip_reason(
         or "" in case.path_parameters.values()
     ):
         return "path_parameters_missing_or_invalid"
+    case = case.with_placeholders()
     if set(required_query or ()).difference(case.query_parameters):
         return "required_query_parameters_missing"
     if allows_http is not None and not allows_http(case):

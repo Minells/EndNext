@@ -172,6 +172,20 @@ expected_access = "deny"
 path_parameters = { uuid = "00000000-0000-4000-8000-000000000001" }
 ```
 
+A parameter can also come from an earlier case's JSON response, so a detail case can use an identifier that a list case returned. Set the parameter to a table with `from_case` and a JSON `pointer`. EndNext runs the source case first and skips the dependent case when the source is skipped, fails with a non-2xx status, or lacks a scalar value at the pointer. The resolved value still has to stay inside the target's path prefix.
+
+```toml
+[[cases]]
+name = "member-project"
+operation = "GET /api/projects/{uuid}/"
+source = "http"
+auth_profile = "member"
+expected_status = 200
+path_parameters = { uuid = { from_case = "member-projects", pointer = "/0/uuid" } }
+```
+
+Add `--save-fixtures DIR` to `scan` to keep the response of each contract case as a fixture plus a `suite.toml` that references them. Access cases depend on the caller's identity and on `deny_statuses`, so they are checked only live and their responses are not saved. `endnext suite contract.json DIR/suite.toml` then repeats the checks offline, for example in CI. EndNext refuses to replace existing files and writes each file readable only by you. It replaces any bearer token allowed with `--allow-bearer` wherever it appears in a saved body. Other secrets the service echoes, such as session identifiers, stay in the fixtures, so review them before you share or commit them.
+
 <details>
 <summary>Run the bundled two-identity demo</summary>
 
@@ -247,6 +261,8 @@ endnext report evidence.json --format markdown
 ```
 
 The fixture check deliberately exits with code `1` and writes valid JSON evidence. Use `endnext report evidence.json` for the terminal view.
+
+When several findings share one cause, such as many fields that do not match `format: uuid`, `report` and `dashboard` list each cause once before the individual findings. Each cause shows the number of findings, the affected field names, the number of cases and operations, and a few example locations.
 
 <details>
 <summary>Record partial responses and policy expectations</summary>
