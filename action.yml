@@ -1,5 +1,9 @@
-name: EndNext baseline comparison
-description: Compare saved EndNext reports and publish a summary and comparison artifact.
+name: EndNext API regression gate
+description: Compare EndNext evidence from two runs of an OpenAPI check and fail on new contract regressions.
+author: Minells
+branding:
+  icon: check-square
+  color: yellow
 inputs:
   baseline:
     description: Path to the saved baseline JSON report.

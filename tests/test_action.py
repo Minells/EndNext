@@ -197,3 +197,10 @@ def test_bootstrap_isolated_from_consumer_checkout(tmp_path):
         check=True,
     )
     assert str(checkout) not in json.loads(marker.read_text())
+
+
+def test_action_metadata_is_ready_for_the_marketplace():
+    action = yaml.safe_load(METADATA.read_text())
+    assert action["name"] == "EndNext API regression gate"
+    assert 0 < len(action["description"]) <= 125
+    assert action["branding"] == {"icon": "check-square", "color": "yellow"}

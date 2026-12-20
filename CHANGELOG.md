@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- The GitHub Action is named **EndNext API regression gate** and declares Marketplace branding, so it can be listed on the GitHub Marketplace. Its inputs, outputs and behaviour are unchanged.
+
 ## 1.0.0
 
 First stable release. See [Compatibility](README.md#compatibility) for what 1.x keeps stable.
