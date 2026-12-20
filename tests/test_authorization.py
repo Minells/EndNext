@@ -279,6 +279,9 @@ def test_bearer_grants_are_checked_before_dispatch(tmp_path, credentials, mismat
             origin,
             *(["--allow-bearer", *grant] if mismatch != "missing" else []),
         )
-    assert result.returncode == 2 and "--allow-bearer bob ENV ORIGIN" in result.stderr
+    assert (
+        result.returncode == 2
+        and "--allow-credential bob ENDNEXT_DEMO_BOB_TOKEN http" in result.stderr
+    )
     assert received == []
     assert_redacted(result)

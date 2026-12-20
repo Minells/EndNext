@@ -200,8 +200,8 @@ def main(args: list[str]) -> int:
 
         target = Target.load(config.target)
         grants = frozenset(
-            (name, env, str(target.origin).rstrip("/"))
-            for name, env in config.auth_profiles.items()
+            (name, profile.env, str(target.origin).rstrip("/"))
+            for name, profile in config.auth_profiles.items()
         )
         return _finish_scan(folder, contract, config, grants, names)
     except InputError as error:

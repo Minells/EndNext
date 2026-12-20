@@ -362,21 +362,36 @@ def _constraint(path: list[str | int]) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+# Raw validator errors examined per response. Large lists repeat one problem per
+# item, so the scan reaches well past the reported findings.
+SCHEMA_ERROR_SCAN_LIMIT = 4096
+
+
 def _collect_failures(errors: Iterator[ValidationError]) -> tuple[Assertion, ...]:
-    findings: dict[tuple[str, str], Assertion] = {}
+    """Report every distinct violated constraint before repeating any of them."""
+    by_constraint: dict[str, dict[str, Assertion]] = {}
     truncated = False
-    for error in islice(errors, 4 * SCHEMA_FINDING_LIMIT + 1):
+    for error in islice(errors, SCHEMA_ERROR_SCAN_LIMIT):
         finding = _schema_failure(error)
         assert finding.constraint is not None and finding.field is not None
-        key = (finding.field, finding.constraint)
-        if key not in findings and len(findings) >= SCHEMA_FINDING_LIMIT:
-            truncated = True
-            break
-        findings.setdefault(key, finding)
+        by_constraint.setdefault(finding.constraint, {}).setdefault(
+            finding.field, finding
+        )
     else:
-        # Also bound raw errors when many dynamic paths collapse to one public field.
         truncated = next(errors, None) is not None
-    ordered = tuple(findings[key] for key in sorted(findings))
+    queues = [list(fields.values()) for fields in by_constraint.values()]
+    selected: dict[tuple[str, str], Assertion] = {}
+    depth = 0
+    while len(selected) < SCHEMA_FINDING_LIMIT and any(len(q) > depth for q in queues):
+        for queue in queues:
+            if depth < len(queue) and len(selected) < SCHEMA_FINDING_LIMIT:
+                finding = queue[depth]
+                assert finding.field is not None and finding.constraint is not None
+                selected[(finding.field, finding.constraint)] = finding
+        depth += 1
+    if sum(len(queue) for queue in queues) > len(selected):
+        truncated = True
+    ordered = tuple(selected[key] for key in sorted(selected))
     return (replace(ordered[0], truncated=True), *ordered[1:]) if truncated else ordered
 
 

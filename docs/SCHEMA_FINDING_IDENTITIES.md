@@ -13,8 +13,10 @@ esclusi dalla posizione pubblica restano fuori dall'identità. Le ripetizioni
 indistinguibili per questa rappresentazione producono una sola difformità.
 
 L'ordine delle proprietà della risposta può cambiare senza alterare identità o
-ordinamento. Si raccolgono fino a 32 difformità per risposta. Il report segnala
-l'eventuale troncamento. Un errore di un combinatore, per esempio `oneOf`,
+ordinamento. Si esaminano fino a 4.096 errori del validatore e si raccolgono fino
+a 32 difformità per risposta. Ogni vincolo violato compare una volta prima che un
+vincolo venga ripetuto in un'altra posizione. Il report segnala l'eventuale
+troncamento. Un errore di un combinatore, per esempio `oneOf`,
 descrive il vincolo complessivo. I singoli rami rimangono alternative.
 
 ## Lettura e confronto

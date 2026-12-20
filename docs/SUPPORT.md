@@ -8,7 +8,7 @@
 | macOS desktop | The local Apple Silicon candidate uses ad hoc signing. Chromium verified the extracted app and a copied v1 archive. Developer ID signing, notarization and Gatekeeper verification are pending. [Packaging](DESKTOP_PACKAGING.md) · [Candidate evidence](VERIFICA_MATURITA.md) |
 | Windows desktop | The installed offline flow passed on commit `a31c9d0`, whose tree was merged in `e91829a`. The current candidate awaits the Windows runner. [Historical Windows job](https://github.com/Minells/EndNext/actions/runs/47390800013) |
 | Browser checks | Chromium 159 passed on macOS and WebKit 27.2 passed the critical desktop and offline dashboard flows on Ubuntu 24.04. [Candidate evidence](VERIFICA_MATURITA.md) |
-| Live acquisition | EndNext limits live verification to selected GET cases on explicitly authorized literal loopback origins. Saved responses also support non-GET operations. [Local HTTP checks](../README.md#local-http-checks) |
+| Live acquisition | EndNext limits live verification to selected cases on explicitly authorized literal loopback origins. GET runs by default; POST, PUT, PATCH and DELETE run only when the plan and the command allow writes. Saved responses support every operation. [Local HTTP checks](../README.md#local-http-checks) |
 
 For a result that must open on another computer, export standalone HTML.
 The [candidate verification record](RELEASE_CANDIDATE.md) contains the

@@ -460,7 +460,7 @@ select = ["GET /protected", "GET /items/{{id}}", "GET /no-case"]
 request_budget = 1
 
 [[cases]]
-name = "z-over-budget"
+name = "a-projected"
 operation = "GET /items/{{id}}"
 source = "http"
 expected_status = 200
@@ -473,7 +473,7 @@ source = "fixture"
 fixture = {json.dumps(str(FAIL))}
 
 [[cases]]
-name = "a-projected"
+name = "z-over-budget"
 operation = "GET /items/{{id}}"
 source = "http"
 expected_status = 200

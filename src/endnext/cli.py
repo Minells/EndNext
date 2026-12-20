@@ -90,12 +90,19 @@ def main(argv: list[str] | None = None) -> int:
         "scan", help="Check explicitly authorized loopback GET cases."
     )
     scan_command.add_argument(
+        "--allow-credential",
         "--allow-bearer",
+        dest="allow_credential",
         nargs=3,
         action="append",
         default=[],
         metavar=("PROFILE", "ENV", "ORIGIN"),
-        help="Authorize this credential environment variable for a profile and exact origin",
+        help="Let a profile send this environment variable's secret to this exact origin",
+    )
+    scan_command.add_argument(
+        "--allow-writes",
+        action="store_true",
+        help="Send POST, PUT, PATCH and DELETE cases when the plan target allows writes",
     )
     scan_command.add_argument(
         "--save-fixtures",
@@ -522,6 +529,7 @@ def main(argv: list[str] | None = None) -> int:
                 allows_http=(lambda case: target.request(case) is not None)
                 if target is not None
                 else None,
+                allows_writes=target is not None and target.writes,
             )
             _show_plan(result, args.format)
             return 0
@@ -538,7 +546,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.save_fixtures,
                 tuple(
                     secret
-                    for _profile, variable, _origin in args.allow_bearer
+                    for _profile, variable, _origin in args.allow_credential
                     if (secret := os.environ.get(variable))
                 ),
             )
@@ -557,7 +565,8 @@ def main(argv: list[str] | None = None) -> int:
         run = scan(
             contract,
             config,
-            bearer_grants=frozenset(tuple(grant) for grant in args.allow_bearer),
+            bearer_grants=frozenset(tuple(grant) for grant in args.allow_credential),
+            allow_writes=args.allow_writes,
             proxy_run_id=proxy_reference.run_id
             if proxy_reference is not None
             else None,
@@ -769,6 +778,10 @@ _PLAN_REMEDIES = {
     "parameter_source_skipped": (
         "the case its parameters read from is skipped; plan that case first"
     ),
+    "writes_not_allowed": (
+        "set allow_writes = true in [target] and pass --allow-writes to scan"
+    ),
+    "http_requires_positive_status": "set expected_status to a 2xx status",
 }
 
 

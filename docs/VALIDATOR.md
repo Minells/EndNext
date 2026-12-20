@@ -11,8 +11,11 @@ Entrambe le fixture selezionano `GET /items/{id}` (`getItem`), status `200` e `a
 
 Un errore degli input o del motore esce con codice `2`. Nessun canale esporta il valore del campo sentinella, compresi i percorsi di errore.
 
-Una risposta può produrre fino a 32 difformità di schema. Il risultato mostra
-la prima difformità, il numero di altre rilevate e l'eventuale troncamento.
+Una risposta può produrre fino a 32 difformità di schema. Il motore esamina
+fino a 4.096 errori del validatore e registra ogni vincolo violato almeno una
+volta prima di ripeterne uno. Così, in una lista lunga, un problema ripetuto in
+ogni elemento non nasconde un problema diverso. Il risultato mostra la prima
+difformità, il numero di altre rilevate e l'eventuale troncamento.
 Il report v3 conserva un'identità per ogni difformità. I report v1 e v2
 rimangono leggibili. La [decisione sulle identità](SCHEMA_FINDING_IDENTITIES.md)
 descrive confronti, eccezioni e conteggi.

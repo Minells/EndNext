@@ -1,7 +1,5 @@
 """Acquire observations for the live cases admitted by the offline planner."""
 
-import os
-import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -9,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Literal
 
 from .contract import Contract
+from .credentials import CredentialProblem, Credentials, required_grant
 from .evidence import Assertion, Operation, Verdict, primary
 from .inputs import (
     BodyState,
@@ -25,11 +24,12 @@ from .resilience_evidence import ClientObservation
 from .rules import verify
 from .transport import Acquisition, LoopbackTransport
 
-_BEARER = re.compile(r"[A-Za-z0-9._~+/-]+=*")
 _UNSENT = {"outside_target_scope", "request_budget_exhausted", "run_deadline_exhausted"}
 _INTERRUPTED = {"request_timeout", "transport_error"}
 type RecordCapture = Callable[[str, Acquisition, int], None]
-type OnResponse = Callable[[Case, Operation, Acquisition, str | None], None]
+type OnResponse = Callable[
+    [Case, Operation, Acquisition, str | None, tuple[str, ...]], None
+]
 
 
 @dataclass(frozen=True)
@@ -43,6 +43,7 @@ class CapturedResponse:
     body: Json
     body_state: BodyState
     acquired_at: str | None
+    secrets: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,7 @@ def scan(
     on_case: Callable[[ScanRun], None] | None = None,
     hold_http: Callable[[Case], str | None] | None = None,
     on_capture: Callable[[CapturedResponse], None] | None = None,
+    allow_writes: bool = False,
 ) -> ScanRun:
     target = Target.load(config.target)
     plan = build_plan(
@@ -105,25 +107,23 @@ def scan(
         config,
         allows_http=lambda case: target.request(case) is not None,
         hold_http=hold_http,
+        allows_writes=allow_writes and target.writes,
     )
     for operation in plan.operations:
         for planned in operation.cases:
             profile = planned.auth_profile
-            if (
-                planned.reason is None
-                and profile is not None
-                and (
+            if planned.reason is None and profile is not None:
+                grant = required_grant(
                     profile,
                     config.auth_profiles[profile],
                     str(target.origin).rstrip("/"),
                 )
-                not in bearer_grants
-            ):
-                raise InputError(
-                    f"Bearer profile {profile} lacks a matching --allow-bearer grant. "
-                    f"Use --allow-bearer {profile} ENV ORIGIN with its configured "
-                    "environment variable name and exact target origin."
-                )
+                if grant not in bearer_grants:
+                    raise InputError(
+                        f"Auth profile {profile} lacks a matching --allow-credential "
+                        f"grant. Use --allow-credential {' '.join(grant)} to let "
+                        f"{grant[1]} reach {grant[2]}."
+                    )
     if proxy_run_id is not None and plan.requests_planned != 1:
         raise InputError(
             "A correlated scan requires exactly one eligible live request."
@@ -151,7 +151,11 @@ def scan(
     bodies: dict[str, Json] = {}
 
     def on_response(
-        case: Case, operation: Operation, capture: Acquisition, acquired_at: str | None
+        case: Case,
+        operation: Operation,
+        capture: Acquisition,
+        acquired_at: str | None,
+        secrets: tuple[str, ...],
     ) -> None:
         if capture.status is None:
             return
@@ -169,10 +173,12 @@ def scan(
                     body,
                     body_state,
                     acquired_at,
+                    secrets,
                 )
             )
 
     results: dict[str, ScanCase] = {}
+    credentials = Credentials(config.auth_profiles)
     transport = LoopbackTransport(target, plan.request_budget)
     try:
         for name in plan.execution_order or tuple(located):
@@ -183,7 +189,7 @@ def scan(
                 scanned,
                 planned,
                 configured[name],
-                config.auth_profiles,
+                credentials,
                 record if proxy_run_id is not None else None,
                 config.deny_statuses,
                 bodies=bodies,
@@ -215,7 +221,7 @@ def _scan_case(
     operation: Operation,
     planned: PlannedCase,
     case: Case,
-    profiles: dict[str, str],
+    credentials: Credentials,
     record: RecordCapture | None,
     deny_statuses: frozenset[int] = frozenset({403}),
     *,
@@ -244,34 +250,36 @@ def _scan_case(
     request = transport.target.request(case)
     if request is None:
         return _skipped(case, operation, source, "outside_target_scope")
-    token = None
+    headers: dict[str, str] = {}
+    secrets: tuple[str, ...] = ()
     if case.auth_profile is not None:
-        token = os.environ.get(profiles[case.auth_profile])
-        if not token:
-            return _skipped(case, operation, source, "auth_credential_missing")
-        if len(token) > 4096 or not _BEARER.fullmatch(token):
+        credential = credentials.resolve(case.auth_profile)
+        if isinstance(credential, CredentialProblem):
+            if credential.reason == "auth_credential_missing":
+                return _skipped(case, operation, source, credential.reason)
             if case.checks_access:
                 return _authorization_outcome(
-                    case, operation, "ERROR", "auth_credential_invalid"
+                    case, operation, "ERROR", credential.reason
                 )
             assertion = Assertion(
                 "case.preconditions",
                 "ERROR",
                 "A usable test credential.",
-                "auth_credential_invalid",
+                credential.reason,
             )
             return ScanCase(
                 case.name,
                 operation,
                 source,
                 "ERROR",
-                "auth_credential_invalid",
+                credential.reason,
                 assertion=assertion,
                 assertions=(assertion,),
                 auth_profile=case.auth_profile,
             )
+        headers, secrets = credential.headers, credential.secrets
     started = time.monotonic_ns() if record is not None else 0
-    capture = transport.acquire(request, bearer_token=token)
+    capture = transport.acquire(request, auth_headers=headers)
     acquired_at = (
         datetime.now(UTC).isoformat(timespec="seconds")
         if capture.status is not None
@@ -281,7 +289,7 @@ def _scan_case(
         elapsed_ms = (time.monotonic_ns() - started + 999_999) // 1_000_000
         record(case.name, capture, elapsed_ms)
     if on_response is not None:
-        on_response(case, operation, capture, acquired_at)
+        on_response(case, operation, capture, acquired_at, secrets)
     outcome = (
         _check_authorization(case, operation, capture, deny_statuses)
         if case.checks_access

@@ -93,7 +93,7 @@ class FixtureStore:
         if captured.acquired_at is not None:
             document["acquired_at"] = captured.acquired_at
         if captured.body_state == "complete" and captured.body is not None:
-            document["body"] = _redact(captured.body, self.secrets)
+            document["body"] = _redact(captured.body, self.secrets + captured.secrets)
         elif captured.body_state == "complete":
             # A non-JSON body cannot be replayed as a JSON fixture.
             document["body_state"] = "invalid"

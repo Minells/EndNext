@@ -1,4 +1,4 @@
-"""Synchronous, explicitly scoped loopback transport for GET cases."""
+"""Synchronous, explicitly scoped loopback transport for scan cases."""
 
 import signal
 import time
@@ -70,7 +70,11 @@ class LoopbackTransport:
             self.sent += 1
 
     def acquire(
-        self, request: httpx.Request, *, bearer_token: str | None = None
+        self,
+        request: httpx.Request,
+        *,
+        bearer_token: str | None = None,
+        auth_headers: Mapping[str, str] | None = None,
     ) -> Acquisition:
         if self.attempted >= self.budget:
             return Acquisition(problem="request_budget_exhausted")
@@ -90,9 +94,13 @@ class LoopbackTransport:
         request.extensions["trace"] = self._trace
         status = None
         media_type = None
+        added = dict(auth_headers or {})
+        if bearer_token is not None:
+            added["Authorization"] = f"Bearer {bearer_token}"
         try:
-            if bearer_token is not None:
-                request.headers["Authorization"] = f"Bearer {bearer_token}"
+            # Credentials are attached only after the scope check and removed
+            # again so the request object never keeps them.
+            request.headers.update(added)
             with _deadline(min(REQUEST_TIMEOUT, self.expires - now)):
                 response = self.client.send(
                     request, stream=True, follow_redirects=False
@@ -141,6 +149,6 @@ class LoopbackTransport:
         except httpx.HTTPError:
             return Acquisition(status, media_type, problem="transport_error")
         finally:
-            if bearer_token is not None:
-                request.headers.pop("Authorization", None)
+            for name in added:
+                request.headers.pop(name, None)
             self.client.cookies.clear()

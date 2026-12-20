@@ -103,7 +103,7 @@ path_parameters = {{ id = "sample" }}
     assert [case.reason for case in result.operations[0].cases] == [
         "fixture_invalid",
         "fixture_operation_mismatch",
-        "http_requires_positive_get",
+        "http_requires_positive_status",
     ]
 
 
